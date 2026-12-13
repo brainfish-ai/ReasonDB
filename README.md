@@ -294,23 +294,28 @@ make docker-down-v    # Stop and remove data volume
 make docker-ps        # Check health status
 ```
 
-#### ReasonDB Client (Desktop App)
+#### ReasonDB Web UI (Rust)
 
-The repo uses a **Yarn workspace** — a single `yarn install` at the root installs all JS dependencies across `apps/`, `packages/`, and `tutorials/`.
+The primary browser UI is a Rust Axum app (`crates/reasondb-webui`). It talks to a running ReasonDB server over HTTP.
 
 ```bash
-# One-time setup from repo root
+# Terminal 1 — server
+reasondb serve --host 127.0.0.1 --port 4444
+
+# Terminal 2 — Rust web UI (default http://127.0.0.1:5173)
+make client-dev
+# or: cargo run -p reasondb-webui -- --api-url http://127.0.0.1:4444
+```
+
+#### ReasonDB Desktop App (optional Tauri)
+
+Packaged desktop releases still use the Tauri + React app under `apps/reasondb-client`. The repo Yarn workspace covers that app plus tutorials.
+
+```bash
 yarn install
-yarn build:packages   # build the shared @reasondb/rql-editor package
-
-# Run the desktop app
-make client-app          # dev mode (Tauri + Vite)
-make client-app-build    # production build
-
-# Or use yarn workspace commands directly
-yarn workspace reasondb-client dev         # Vite web dev server only
-yarn workspace reasondb-client tauri dev   # full Tauri desktop app (dev)
-yarn workspace reasondb-client build       # production build
+yarn build:packages
+make client-app          # Tauri desktop (dev)
+make client-app-build    # production desktop build
 ```
 
 #### Interactive Tutorials

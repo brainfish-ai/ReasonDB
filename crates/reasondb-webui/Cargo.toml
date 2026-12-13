@@ -1,0 +1,37 @@
+[package]
+name = "reasondb-webui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Rust-native Axum web UI for ReasonDB (Askama templates)"
+
+[[bin]]
+name = "reasondb-webui"
+path = "src/main.rs"
+
+[dependencies]
+# Web framework (match reasondb-server axum 0.7)
+axum = { version = "0.7", features = ["macros", "form"] }
+axum-extra = { version = "0.9", features = ["cookie", "form"] }
+tower-http = { version = "0.6", features = ["trace"] }
+tower = "0.5"
+http = "1"
+
+# Async + HTTP client
+tokio.workspace = true
+reqwest.workspace = true
+futures.workspace = true
+
+# Serialization
+serde.workspace = true
+serde_json.workspace = true
+
+# CLI / utils
+clap = { version = "4", features = ["derive", "env"] }
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono.workspace = true
+url.workspace = true

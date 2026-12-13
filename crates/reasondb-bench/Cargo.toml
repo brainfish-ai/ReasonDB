@@ -1,0 +1,32 @@
+[package]
+name = "reasondb-bench"
+version.workspace = true
+edition = "2021"
+description = "HTTP, insurance RAG, docs seed, and query-catalog benchmarks for ReasonDB"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "reasondb-bench-http"
+path = "src/bin/reasondb_bench_http.rs"
+
+[[bin]]
+name = "reasondb-bench-insurance"
+path = "src/bin/reasondb_bench_insurance.rs"
+
+[[bin]]
+name = "reasondb-seed-docs"
+path = "src/bin/reasondb_seed_docs.rs"
+
+[[bin]]
+name = "reasondb-test-queries"
+path = "src/bin/reasondb_test_queries.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap = { version = "4.4", features = ["derive", "env"] }
+reqwest = { workspace = true, features = ["blocking"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+walkdir = "2.5"

@@ -1,7 +1,8 @@
 CLIENT_DIR := apps/reasondb-client
+WEBUI := reasondb-webui
 
 .PHONY: docker-up docker-up-d docker-down docker-down-v docker-build docker-logs docker-ps docker-restart docker-watch \
-        client-dev client-build client-tauri client-tauri-build client-install \
+        client-dev client-build client-app client-app-build client-install \
         seed-docs test-queries seed-and-test \
         setup-hooks lint fmt lint-api lint-docs \
         bench bench-http bench-all
@@ -33,17 +34,18 @@ docker-restart:
 docker-watch:
 	docker compose up --build --watch
 
-# ── ReasonDB Client ──────────────────────────────────────
+# ── ReasonDB Web UI (Rust) ───────────────────────────────
 
 client-install:
-	cd $(CLIENT_DIR) && yarn install
+	@echo "Rust web UI needs no JS install. Desktop Tauri client: cd $(CLIENT_DIR) && yarn install"
 
 client-dev:
-	cd $(CLIENT_DIR) && yarn dev
+	RUSTC_WRAPPER="" cargo run -p $(WEBUI) -- --host 127.0.0.1 --port 5173
 
 client-build:
-	cd $(CLIENT_DIR) && yarn build
+	RUSTC_WRAPPER="" cargo build --release -p $(WEBUI)
 
+# Desktop shell (TypeScript/Tauri) — optional; primary web UI is reasondb-webui
 client-app:
 	cd $(CLIENT_DIR) && yarn tauri dev
 
@@ -71,10 +73,10 @@ lint-docs:
 # ── Seed & Test ──────────────────────────────────────────
 
 seed-docs:
-	@bash scripts/seed-docs.sh
+	RUSTC_WRAPPER="" cargo run -p reasondb-bench --bin reasondb-seed-docs
 
 test-queries:
-	@bash scripts/test-queries.sh
+	RUSTC_WRAPPER="" cargo run -p reasondb-bench --bin reasondb-test-queries
 
 seed-and-test: seed-docs test-queries
 
@@ -85,7 +87,7 @@ bench:
 	RUSTC_WRAPPER="" cargo bench -p reasondb-ingest --bench ingest_workloads
 
 bench-http:
-	python3 scripts/bench_http.py --base-url http://127.0.0.1:4444 --iterations 40
+	RUSTC_WRAPPER="" cargo run --release -p reasondb-bench --bin reasondb-bench-http -- --base-url http://127.0.0.1:4444 --iterations 40
 
 bench-all:
 	bash scripts/run_benchmarks.sh

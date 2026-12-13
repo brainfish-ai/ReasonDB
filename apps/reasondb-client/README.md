@@ -1,6 +1,10 @@
-# ReasonDB Desktop Client
+# ReasonDB Desktop Client (Tauri)
 
-A modern, beautiful desktop application for ReasonDB - built with Tauri 2.0, React 19, and TypeScript.
+> **Primary web UI is Rust:** `crates/reasondb-webui` (`reasondb-webui` binary).  
+> Run it with `make client-dev` or `cargo run -p reasondb-webui`.  
+> This package remains the **optional desktop** shell (Tauri + React) for packaged macOS/Windows releases.
+
+A modern desktop application for ReasonDB - built with Tauri 2.0, React 19, and TypeScript.
 
 ## Features
 

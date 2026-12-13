@@ -6,6 +6,8 @@ members = [
     "crates/reasondb-plugin",
     "crates/reasondb-server",
     "crates/reasondb-cli",
+    "crates/reasondb-bench",
+    "crates/reasondb-webui",
     "apps/reasondb-client/src-tauri",
 ]
 default-members = [
@@ -14,6 +16,8 @@ default-members = [
     "crates/reasondb-plugin",
     "crates/reasondb-server",
     "crates/reasondb-cli",
+    "crates/reasondb-bench",
+    "crates/reasondb-webui",
 ]
 
 [workspace.package]
