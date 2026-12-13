@@ -68,15 +68,14 @@ ReasonDB introduces **Hierarchical Reasoning Retrieval (HRR)**, a fundamentally 
 - **Hierarchical Reasoning Retrieval**: LLM-guided tree traversal with parallel beam search - AI navigates document structure instead of relying on similarity matching
 - **RQL Query Language**: SQL-like syntax with built-in `SEARCH` (BM25) and `REASON` (LLM) clauses in a single query
 - **Plugin Architecture**: Extensible extraction pipeline - PDF, Office, images, audio, and URLs out of the box via [MarkItDown](https://github.com/microsoft/markitdown)
-- **Multi-Provider LLM Support**: Anthropic, OpenAI, Gemini, Cohere, Vertex AI, AWS Bedrock, Vercel AI Gateway, and more — switch providers without code changes
-- **Production Ready**: ACID-compliant storage, API key auth, rate limiting, async parallel traversal - all in a single Rust binary
+- **Multi-Provider LLM Support**: OpenAI, Anthropic, Gemini, Cohere, Vertex AI, AWS Bedrock, **Vercel AI Gateway**, and more — defaults to current cheap/capable models (e.g. `gpt-6-luna`); switch providers without code changes
+- **Production Ready**: ACID-compliant storage, API key auth, rate limiting, token/cost usage in traces + Prometheus, async parallel traversal — all in a single Rust binary
 
 <h2>Contents</h2>
 
 - [What is ReasonDB?](#what-is-reasondb)
 - [The Problem](#the-problem)
-- [Benchmark](#benchmark)
-- [Insurance Policy Analyser — Live Demo](#insurance-policy-analyser--live-demo)
+- [Benchmarks](#benchmarks)
 - [How It Works](#how-it-works)
 - [Quick Start](#quick-start)
 - [Interactive Tutorials](#interactive-tutorials)
@@ -103,49 +102,46 @@ AI agents today are limited by their databases:
 
 ReasonDB solves this by letting the LLM **reason through** your documents - not just search them.
 
-<h2>Benchmark</h2>
+<h2>Benchmarks</h2>
 
-Results on a real-world insurance document corpus (4 policy documents, ~1,900 nodes, 12 queries across 6 complexity tiers). Full benchmark script: [`tutorials/data/insurance/benchmark.py`](./tutorials/data/insurance/benchmark.py).
+Insurance REASON quality/cost on the Vercel AI Gateway (4 policy docs → **1,927** summarized nodes, **12** queries). Numbers below are from committed result files under [`benches/results/`](./benches/results/); costs are **Gateway list prices** (no cache discount). Pass rate is the harness term-match bar (≥50% expected terms), not a human judgment.
 
-### Retrieval quality vs. typical RAG
+### Default model: `gpt-6-luna` vs `gpt-4o` (cascade off)
 
-| Metric | ReasonDB | Typical RAG |
-|---|---|---|
-| **Pass rate** | **100%** (12 / 12) | 55 – 70% |
-| **Context recall** (term match) | **90%** avg | 60 – 75% |
-| **Median latency** (RQL `REASON`) | **6.1 s** | 15 – 45 s |
+| Model | Pass | Query cost (12 cases) | Query p50 | Ingest cost (1,927 nodes) |
+|---|---|---|---|---|
+| `openai/gpt-6-luna` (default) | **11/12** | **$0.0206** | 4.50 s | **~$0.24** |
+| `openai/gpt-4o` (legacy) | **11/12** | $0.3150 | 0.94 s | ~$2.98 |
 
-> "Typical RAG" = chunked-retrieval pipelines (LlamaIndex / LangChain defaults) on the same corpus. ReasonDB uses BM25 candidate selection + LLM-guided hierarchical tree traversal instead of flat similarity matching.
+Same accuracy; luna is about **15×** cheaper on query and about **12×** cheaper on ingest, with higher latency (4.50 s vs 0.94 s p50). Source: [`RESULTS-llm-gateway-20261213T222359Z.md`](./benches/results/RESULTS-llm-gateway-20261213T222359Z.md) (also merged into later matrix files).
 
-### Per-category breakdown
+### Optional local reranker cascade (off by default)
 
-| Category | Avg latency | Term recall | Pass |
-|---|---|---|---|
-| Simple | 7.1 s | 100% | 2 / 2 |
-| Specific | 5.9 s | 75% | 2 / 2 |
-| Multi-condition | 5.6 s | 83% | 2 / 2 |
-| Comparative | 6.2 s | 100% | 2 / 2 |
-| Multi-hop | 6.5 s | 83% | 2 / 2 |
-| Synthesis | 6.5 s | 100% | 2 / 2 |
+`REASONDB_RERANK_CASCADE` can score BM25 candidates with a local cross-encoder before LLM verify. Default model is **BAAI/bge-reranker-v2-m3 INT8** (~571 MB download; ~1.46 GB RSS after score; p50 **637.9 ms** for 60 candidates on CPU). Cascade confidence defaults to threshold **6.5** for v2-m3 (raw logits; calibrated on this corpus).
 
-### Cross-section reference retrieval
+With that calibrated setup, cascade-on does **not** beat cascade-off on a CPU-only host: escalation returns to ~50–73%, query p50 rises to ~10 s, and gpt-4o cascade-on costs more than cascade-off ($0.3789 vs $0.3150). Keep cascade off unless you have GPU / a better accept policy. Sources: [`RESULTS-llm-gateway-20261213T233921Z.md`](./benches/results/RESULTS-llm-gateway-20261213T233921Z.md), [`RERANK-calibration-v2m3.md`](./benches/results/RERANK-calibration-v2m3.md), [`RESULTS-rerank-cpu-probe.md`](./benches/results/RESULTS-rerank-cpu-probe.md).
 
-ReasonDB detects and follows **intra-document cross-references** during ingestion (LLM-extracted during summarization) and surfaces the referenced sections alongside primary results. This closes the "answer is split across two clauses" gap that defeats flat-chunk retrieval.
+### Reproduce
 
-| Metric | Value |
-|---|---|
-| Queries with ≥ 1 cross-ref surfaced | **4 / 5** |
-| Avg recall, primary content only | 62% |
-| Avg recall, primary + cross-refs | **80%** (+18 pp) |
-| Example gain | Recurrent disability query: 67% → **100%** once cross-referenced policy schedule clause is included |
+```bash
+# LLM quality/cost matrix (needs AI_GATEWAY_API_KEY)
+export AI_GATEWAY_API_KEY=...
+./scripts/bench_llm_gateway.sh
+
+# Non-LLM Criterion + HTTP suite (no API key)
+./scripts/run_benchmarks.sh
+# or: make bench / make bench-http / make bench-all
+```
+
+Full methodology, historical runs, and calibration notes: [`docs/benchmarks.md`](./docs/benchmarks.md).
 
 ### Insurance Policy Analyser — Live Demo
 
-The benchmark above is powered by this tutorial app. It queries four insurance policy documents using `REASON` and shows the full traversal trace — which nodes the LLM visited, why it selected them, and how it synthesized the final answer.
+The insurance corpus above powers this tutorial app. It runs `REASON` queries and shows the traversal trace — which nodes the LLM visited, why it selected them, and how it synthesized the answer.
 
 <img src="./assets/Insurance_Policy_Analyser_Demo.gif" alt="Insurance Policy Analyser Demo" width="100%">
 
-> Full tutorial source: [`tutorials/06-insurance/`](./tutorials/06-insurance/)
+> Tutorial source: [`tutorials/06-insurance/`](./tutorials/06-insurance/)
 
 <h2>How It Works</h2>
 
@@ -243,7 +239,7 @@ curl -L https://github.com/brainfish-ai/reasondb/releases/latest/download/reason
 #### Install from source
 
 ```bash
-git clone https://github.com/reasondb/reasondb.git && cd reasondb
+git clone https://github.com/brainfish-ai/ReasonDB.git && cd ReasonDB
 cargo build --release
 ```
 
@@ -260,14 +256,32 @@ yarn build:packages   # builds the shared @reasondb/rql-editor package
 reasondb config init
 ```
 
-| Variable | Description | Required |
-|---|---|---|
-| `REASONDB_LLM_PROVIDER` | `openai`, `anthropic`, `gemini`, `cohere`, `glm`, `kimi`, `ollama`, `vertex`, `bedrock`, `gateway` | Yes |
-| `REASONDB_LLM_API_KEY` | API key for the chosen provider | Yes\* |
-| `AI_GATEWAY_API_KEY` / `VERCEL_TEAM_TOKEN` | Gateway key when `REASONDB_LLM_PROVIDER=gateway` | Yes\* |
-| `REASONDB_MODEL` | Override the default model for the provider (e.g. `openai/gpt-6-luna` for gateway) | No |
+Built-in defaults (override with `REASONDB_MODEL`):
 
-\* For `gateway`, set `AI_GATEWAY_API_KEY` (falls back to `VERCEL_TEAM_TOKEN`) or `REASONDB_LLM_API_KEY`. Other providers use `REASONDB_LLM_API_KEY` (except Ollama).
+| Provider (`REASONDB_LLM_PROVIDER`) | Default model |
+|---|---|
+| `openai` | `gpt-6-luna` |
+| `gateway` (Vercel AI Gateway) | `openai/gpt-6-luna` |
+| `anthropic` | `claude-sonnet-5-5` |
+| `gemini` / `vertex` | `gemini-3.5-flash-lite` |
+| `bedrock` | `anthropic.claude-haiku-5-5` |
+| `glm` / `kimi` / `ollama` / `cohere` | see `crates/reasondb-core/src/llm/defaults.rs` |
+
+| Variable | Description |
+|---|---|
+| `REASONDB_LLM_PROVIDER` | `openai`, `anthropic`, `gemini`, `cohere`, `glm`, `kimi`, `ollama`, `vertex`, `bedrock`, or **`gateway`** |
+| `REASONDB_LLM_API_KEY` | API key for most providers |
+| `AI_GATEWAY_API_KEY` | Preferred key for `gateway` (then `VERCEL_TEAM_TOKEN`, then `REASONDB_LLM_API_KEY`) |
+| `REASONDB_MODEL` | Optional model override (Gateway uses provider-prefixed ids, e.g. `openai/gpt-4o`) |
+| `REASONDB_CHUNK_STRATEGY` | Ingest chunking; default **`markdown_aware`** (`agentic` is opt-in) |
+
+Example with Vercel AI Gateway:
+
+```bash
+export REASONDB_LLM_PROVIDER=gateway
+export AI_GATEWAY_API_KEY=...   # https://ai-gateway.vercel.sh/v1
+reasondb serve
+```
 
 #### Start the server
 
@@ -281,8 +295,8 @@ Server starts at **http://localhost:4444** with Swagger UI at **http://localhost
 
 ```bash
 docker run --rm --pull always --name reasondb -p 4444:4444 \
-  -e REASONDB_LLM_PROVIDER=openai \
-  -e REASONDB_LLM_API_KEY=sk-... \
+  -e REASONDB_LLM_PROVIDER=gateway \
+  -e AI_GATEWAY_API_KEY=... \
   brainfishai/reasondb:latest serve
 ```
 
@@ -487,6 +501,8 @@ Community plugins can be installed by dropping a directory into `$REASONDB_PLUGI
 | Full Documentation | [reason-db.devdoc.sh](https://reason-db.devdoc.sh) |
 | Quick Start Guide | [reason-db.devdoc.sh/documentation/page/quickstart](https://reason-db.devdoc.sh/documentation/page/quickstart) |
 | Core Concepts | [reason-db.devdoc.sh/documentation/page/concepts](https://reason-db.devdoc.sh/documentation/page/concepts) |
+| Configuration | [guides/configuration](./docs/guides/configuration.mdx) |
+| **Benchmarks** | [`docs/benchmarks.md`](./docs/benchmarks.md) · [result files](./benches/results/) |
 | **Contributing** | [Contributing guide](CONTRIBUTING.md) · [docs](https://reason-db.devdoc.sh/documentation/page/guides/contributing) |
 | Plugin Guide | [reason-db.devdoc.sh/documentation/page/guides/plugins](https://reason-db.devdoc.sh/documentation/page/guides/plugins) |
 | API Reference | [reason-db.devdoc.sh/api-reference](https://reason-db.devdoc.sh/api-reference/introduction) |
