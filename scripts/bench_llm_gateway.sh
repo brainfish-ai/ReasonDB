@@ -139,6 +139,7 @@ run_one() {
   echo "==> Matrix cell: model=$model cascade=$cascade"
   local cache="$INGEST_CACHE_DIR/$(echo "$model" | tr '/' '_')"
   local reused=0
+  local ing_metrics=""
   if [[ "${SKIP_INGEST:-0}" == "1" && -f "$cache/reasondb.redb" && -f "$cache/ingest.json" ]]; then
     echo "==> Reusing cached ingest for $model from $cache"
     cleanup || true
@@ -152,6 +153,9 @@ run_one() {
     start_server "$model" "$cascade"
     python3 "$HELPER" ingest "$BASE_URL" "$TABLE" "$ROOT/tutorials/data/insurance" markdown_aware true >"$ing_out"
     if [[ "${SAVE_INGEST:-1}" == "1" ]]; then
+      # Snapshot ingest-phase LLM usage first: restarting the server resets its /metrics counters.
+      ing_metrics="$DB_DIR/mi-$tag.json"
+      python3 "$HELPER" metrics "$BASE_URL" >"$ing_metrics"
       # Stop the server so the redb file is quiescent, snapshot it, then restart on the same DB.
       cleanup || true
       mkdir -p "$cache"
@@ -184,7 +188,7 @@ run_one() {
   set -e
   python3 "$HELPER" metrics "$BASE_URL" >"$m2"
   local cell_cost
-  cell_cost="$(python3 "$HELPER" cell "$json_out" "$ing_out" "$m1" "$m2" "$model" "$cascade" "$cell_out" "$reused")"
+  cell_cost="$(python3 "$HELPER" cell "$json_out" "$ing_out" "$m1" "$m2" "$model" "$cascade" "$cell_out" "$reused" "$ing_metrics")"
   CELL_FILES+=("$cell_out")
   SPENT="$(python3 -c "print(float('$SPENT') + float('$cell_cost'))")"
   MAX_CELL="$(python3 -c "print(max(float('$MAX_CELL'), float('$cell_cost')))")"

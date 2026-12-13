@@ -97,6 +97,8 @@ def cmd_cell(a):
     b = json.load(open(bench))
     i = json.load(open(ing))
     s1, s2 = json.load(open(m1)), json.load(open(m2))
+    # Ingest usage: from the pre-restart snapshot when given (server restarts reset counters), else m1.
+    ing_m = json.load(open(a_ing)) if (a_ing := (a[8] if len(a) > 8 else '')) else s1
     pi, po = gateway_price(model)
     q_in, q_out = s2["input_tokens"] - s1["input_tokens"], s2["output_tokens"] - s1["output_tokens"]
     q_calls = s2["calls"] - s1["calls"]
@@ -110,8 +112,8 @@ def cmd_cell(a):
         "traces_fetched": b.get("traces_fetched"),
         "metrics_query_calls": q_calls, "metrics_query_input_tokens": q_in, "metrics_query_output_tokens": q_out,
         "query_cost_usd_gateway_list": q_in * pi + q_out * po,
-        "ingest_calls": s1["calls"], "ingest_input_tokens": s1["input_tokens"], "ingest_output_tokens": s1["output_tokens"],
-        "ingest_cost_usd_gateway_list": s1["input_tokens"] * pi + s1["output_tokens"] * po,
+        "ingest_calls": ing_m["calls"], "ingest_input_tokens": ing_m["input_tokens"], "ingest_output_tokens": ing_m["output_tokens"],
+        "ingest_cost_usd_gateway_list": ing_m["input_tokens"] * pi + ing_m["output_tokens"] * po,
         "ingest_seconds": i.get("ingest_seconds"),
         "ingest_reused": reused,
         "ingest_nodes": sum(d.get("nodes", 0) for d in i["docs"].values()),

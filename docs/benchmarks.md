@@ -160,3 +160,31 @@ Cascade-on cells re-run with the new default reranker (`BAAI/bge-reranker-v2-m3`
 
 Re-calibrate on your corpus with `RUST_LOG=reasondb_core::engine=debug` (logs every cascade score) and the helpers under `scripts/rerank_calibration/`. Re-run the gateway cascade-on cells after this change before treating query cost as the production estimate.
 
+
+
+#### Results: 2026-12-14 calibrated threshold (bge-reranker-v2-m3 INT8, threshold 6.5)
+
+**Calibration.** Both rerankers emit raw logits, so the original `0.55` threshold sits far below v2-m3's range (batch top scores run from about -1.1 to 8.2, median about 6.5) and almost nothing escalated. To calibrate without spending much on the LLM, I ran the 12 insurance REASON queries once on the gpt-4o-ingested DB with `REASONDB_RERANK_THRESHOLD=1000` (always escalate, gpt-6-luna as verifier, about $0.02) and `RUST_LOG=reasondb_core::engine=debug`. This logged all 548 candidate scores in 30 BM25 batches and gave an LLM verdict for each candidate. Scripts: `scripts/rerank_calibration/`; full output: `benches/results/RERANK-calibration-v2m3.md`.
+
+- The reranker only weakly separates candidates the LLM kept from those it rejected: candidate-level AUC is **0.65** (28 kept versus 520 rejected; median score 0.60 versus -0.43, with heavy overlap). Batch top score separates batches that contain a kept node from those that don't a little better (AUC 0.73; mean top score 6.4 versus 4.0).
+- The cascade has one knob (batch top score), so the choice was a threshold where roughly 30–50% of candidates escalate: 5.0 gives 22%, 5.5–6.0 gives 27%, **6.5 gives 40%** (15 of 30 batches), 7.0 gives 63%, and 8.0 gives 91%. 6.5 sits in the natural gap between batch tops of 6.35 and 6.62, and just above the cluster of weak batches (top score of 6.35 or lower).
+- Default is now per model: **6.5** for `bge-reranker-v2-m3`, **0.55** for `bge-reranker-base` (unchanged). `REASONDB_RERANK_THRESHOLD` still overrides both.
+- Caveat: calibrated on 12 queries and one corpus; treat 6.5 as a starting point.
+
+**Results** (same 12 cases, cascade on; cost is query phase only, at gateway list prices):
+
+| Model | Reranker / threshold | Pass | LLM calls | Query cost | p50 | p95 | Escalation |
+|---|---|---|---|---|---|---|---|
+| gpt-6-luna | bge-reranker-base / 0.55 | 11/12 | 31 | $0.0132 | 9.59 s | 12.56 s | 58.8% |
+| gpt-6-luna | v2-m3 / 0.55 | 11/12 | 4 | $0.0005 | 6.77 s | 11.22 s | 0.7% |
+| gpt-6-luna | v2-m3 / 6.5, run A | 10/12 | 31 | $0.0129 | 10.18 s | 13.23 s | 59.6% |
+| gpt-6-luna | v2-m3 / 6.5, run B (re-ingested) | 11/12 | 34 | $0.0157 | 10.24 s | 13.30 s | 73.1% |
+| gpt-4o | bge-reranker-base / 0.55 | 11/12 | 32 | $0.2205 | 6.33 s | 9.31 s | 70.2% |
+| gpt-4o | v2-m3 / 0.55 | 10/12 | 5 | $0.0143 | 6.11 s | 8.09 s | 3.3% |
+| gpt-4o | v2-m3 / 6.5 | 11/12 | 49 | $0.3789 | 9.82 s | 16.27 s | 50.6% |
+
+Full tables: `benches/results/RESULTS-llm-gateway-20261213T232930Z.md` (luna run A and gpt-4o) and `benches/results/RESULTS-llm-gateway-20261213T233921Z.md` (luna run B, with gpt-4o merged in). Luna run A's ingest was not metered because of a script bug fixed in the same change (it restarted the server after ingest, which reset the counters). Its ingest cost about $0.24, like the other luna ingests.
+
+- **Case #5** (hazardous occupation or extreme sport) still fails: 0% term recall on luna in both runs, and 33% on gpt-4o (up from 0%, but below the 50% bar). **Case #9** (pre-existing mental health) now passes on every calibrated run (luna 100% in both, gpt-4o 67%). It was 33% on gpt-4o at 0.55. Luna run A also failed case #11 (1 result, 33%), which passed in run B, so one-case swings are run-to-run noise.
+- **The calibrated cascade does not pay off in this setup.** Escalation went back up to the base reranker's level (50–73%), so the savings from skipping the LLM are gone: gpt-4o made 49 calls and cost $0.379, more than the cascade-off run (44 calls, $0.315), and every cascade-on cell is slower than cascade-off on this CPU-only machine (p50 about 10 s versus 0.94 s for gpt-4o and 4.50 s for luna). Luna escalated more often than gpt-4o (60–73% versus 51%) because its DB was ingested with luna's summaries, which the reranker scores lower than gpt-4o's. A threshold calibrated on one ingest therefore does not transfer exactly to another.
+- The cascade skips the LLM only when a batch's top score is high, and then accepts every node scoring at least `min_confidence` (0.3). With raw logits that accepts many nodes the LLM would have rejected (212 false positives versus 14 true positives at the old 0.55 setting). A better design would be a second accept threshold, or a score calibrated to a probability. That change is not made here.
