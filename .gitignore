@@ -46,6 +46,14 @@ logs/
 .coverage/
 scripts/results/
 
+# Local benchmark outputs (RESULTS-*.md and ui/ screenshots may be committed)
+benches/results/*.log
+benches/results/*.json
+benches/results/*.txt
+!benches/results/RESULTS-*.md
+!benches/results/ui/
+target/criterion/
+
 # Build artifacts
 dist/
 node_modules/

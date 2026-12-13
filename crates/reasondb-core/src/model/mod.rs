@@ -54,12 +54,15 @@ pub type TableId = String;
 /// Bincode doesn't support serde_json::Value directly, so we serialize as JSON string.
 pub(crate) mod json_metadata {
     use super::*;
+    use std::collections::BTreeMap;
 
     pub fn serialize<S>(map: &HashMap<String, Value>, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        let json_str = serde_json::to_string(map).map_err(serde::ser::Error::custom)?;
+        // Sort keys so snapshot checksums stay stable across HashMap reshuffles.
+        let ordered: BTreeMap<&String, &Value> = map.iter().collect();
+        let json_str = serde_json::to_string(&ordered).map_err(serde::ser::Error::custom)?;
         serializer.serialize_str(&json_str)
     }
 
@@ -78,6 +81,7 @@ pub(crate) mod json_metadata {
 /// Custom serialization for Option<HashMap<String, Value>> that works with bincode.
 pub(crate) mod json_metadata_option {
     use super::*;
+    use std::collections::BTreeMap;
 
     pub fn serialize<S>(
         map: &Option<HashMap<String, Value>>,
@@ -88,7 +92,9 @@ pub(crate) mod json_metadata_option {
     {
         match map {
             Some(m) => {
-                let json_str = serde_json::to_string(m).map_err(serde::ser::Error::custom)?;
+                let ordered: BTreeMap<&String, &Value> = m.iter().collect();
+                let json_str =
+                    serde_json::to_string(&ordered).map_err(serde::ser::Error::custom)?;
                 serializer.serialize_some(&json_str)
             }
             None => serializer.serialize_none(),

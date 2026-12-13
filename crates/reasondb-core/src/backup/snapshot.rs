@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -49,8 +49,12 @@ pub struct Snapshot {
     pub documents: Vec<Document>,
     /// All nodes
     pub nodes: Vec<PageNode>,
-    /// Document-to-nodes mapping
-    pub doc_nodes: HashMap<String, Vec<String>>,
+    /// Document-to-nodes mapping.
+    ///
+    /// Uses [`BTreeMap`] so JSON key order is stable across save/load. A
+    /// `HashMap` re-serializes in hash order after deserialize, which breaks
+    /// MD5 checksum verification when more than one document is present.
+    pub doc_nodes: BTreeMap<String, Vec<String>>,
 }
 
 impl Snapshot {
@@ -60,7 +64,7 @@ impl Snapshot {
         let documents = store.list_all_documents()?;
 
         let mut nodes = Vec::new();
-        let mut doc_nodes: HashMap<String, Vec<String>> = HashMap::new();
+        let mut doc_nodes: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
         for doc in &documents {
             let doc_node_list = store.get_nodes_for_document(&doc.id)?;
@@ -175,10 +179,10 @@ impl Snapshot {
         let snapshot: Snapshot = serde_json::from_slice(&json)
             .map_err(|e| ReasonError::Backup(format!("Failed to deserialize snapshot: {}", e)))?;
 
-        // Verify checksum
+        // Verify checksum by re-serializing with checksum/size cleared.
+        // `doc_nodes` is a BTreeMap so key order is stable across this round-trip.
         let expected_checksum = snapshot.metadata.checksum.clone();
 
-        // Recreate the state used during checksum calculation
         let mut verify_snapshot = snapshot.clone();
         verify_snapshot.metadata.checksum = String::new();
         verify_snapshot.metadata.size_bytes = 0;
@@ -277,5 +281,37 @@ mod tests {
 
         assert_eq!(loaded.metadata.table_count, snapshot.metadata.table_count);
         assert_eq!(loaded.tables.len(), 1);
+    }
+
+    #[test]
+    fn test_snapshot_checksum_with_multiple_documents() {
+        use crate::model::{Document, PageNode};
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("multi.redb");
+        let backup_path = dir.path().join("multi.snap.gz");
+
+        let store = NodeStore::open(&db_path).unwrap();
+        let table = Table::new("Multi Docs".to_string());
+        store.insert_table(&table).unwrap();
+
+        for title in ["Alpha", "Beta", "Gamma"] {
+            let mut doc = Document::new(title.to_string(), &table.id);
+            let root = PageNode::new_root(doc.id.clone(), title.to_string());
+            doc.root_node_id = root.id.clone();
+            doc.total_nodes = 1;
+            store.insert_document(&doc).unwrap();
+            store.insert_node(&root).unwrap();
+        }
+
+        let mut snapshot = Snapshot::from_store(&store, Some("multi-doc".to_string())).unwrap();
+        assert_eq!(snapshot.metadata.document_count, 3);
+        assert_eq!(snapshot.doc_nodes.len(), 3);
+
+        snapshot.save_to_file(&backup_path).unwrap();
+        let loaded = Snapshot::load_from_file(&backup_path).unwrap();
+        assert_eq!(loaded.metadata.document_count, 3);
+        assert_eq!(loaded.metadata.checksum, snapshot.metadata.checksum);
+        assert_eq!(loaded.doc_nodes.len(), 3);
     }
 }

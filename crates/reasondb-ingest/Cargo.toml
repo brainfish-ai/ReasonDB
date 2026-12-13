@@ -31,3 +31,12 @@ chrono.workspace = true
 # Text processing
 regex = "1.10"
 text-splitter = { version = "0.33", features = ["markdown"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+criterion = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[[bench]]
+name = "ingest_workloads"
+harness = false
