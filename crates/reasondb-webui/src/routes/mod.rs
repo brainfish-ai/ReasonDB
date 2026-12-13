@@ -22,6 +22,16 @@ pub fn router() -> Router<AppState> {
         .route("/ingest", get(ingest_get).post(ingest_post))
         .route("/query", get(query_get).post(query_post))
         .route("/static/:file", get(static_file))
+        .route("/favicon.ico", get(favicon))
+}
+
+async fn favicon() -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "image/png")],
+        include_bytes!("../../static/logo-white.png").as_slice(),
+    )
+        .into_response()
 }
 
 fn conn_from(jar: &CookieJar, state: &AppState) -> ConnectionConfig {
