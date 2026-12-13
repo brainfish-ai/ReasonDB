@@ -71,4 +71,9 @@ rust-stemmers = "1.2.0"
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util", "macros"] }
+tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
+criterion = { workspace = true }
+
+[[bench]]
+name = "core_workloads"
+harness = false

@@ -3,7 +3,8 @@ CLIENT_DIR := apps/reasondb-client
 .PHONY: docker-up docker-up-d docker-down docker-down-v docker-build docker-logs docker-ps docker-restart docker-watch \
         client-dev client-build client-tauri client-tauri-build client-install \
         seed-docs test-queries seed-and-test \
-        setup-hooks lint fmt lint-api lint-docs
+        setup-hooks lint fmt lint-api lint-docs \
+        bench bench-http bench-all
 
 docker-up:
 	docker compose up --build
@@ -76,3 +77,15 @@ test-queries:
 	@bash scripts/test-queries.sh
 
 seed-and-test: seed-docs test-queries
+
+# ── Benchmarks ───────────────────────────────────────────
+
+bench:
+	RUSTC_WRAPPER="" cargo bench -p reasondb-core --bench core_workloads
+	RUSTC_WRAPPER="" cargo bench -p reasondb-ingest --bench ingest_workloads
+
+bench-http:
+	python3 scripts/bench_http.py --base-url http://127.0.0.1:4444 --iterations 40
+
+bench-all:
+	bash scripts/run_benchmarks.sh

@@ -191,6 +191,9 @@ pub async fn run_server() -> anyhow::Result<()> {
 
     init_logging(false, false);
 
+    // Prometheus /metrics — also initialized in main.rs for the standalone binary.
+    let _metrics_handle = init_metrics();
+
     info!("Starting ReasonDB server v{}", env!("CARGO_PKG_VERSION"));
 
     // Create data directory if it doesn't exist
