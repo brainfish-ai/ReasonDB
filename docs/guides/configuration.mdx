@@ -126,6 +126,7 @@ Environment variables override config file values. This is useful for:
 | `REASONDB_CHUNK_STRATEGY` | Default ingest chunking (`markdown_aware` or `agentic`) | `markdown_aware` |
 | `REASONDB_RERANK_CASCADE` | Enable local cross-encoder cascade before LLM verify | `false` |
 | `REASONDB_RERANK_THRESHOLD` | Escalate to LLM when top rerank score is below this | `0.55` |
+| `REASONDB_RERANK_MODEL` | Local reranker model: `bge-reranker-v2-m3` (default) or `bge-reranker-base` | `bge-reranker-v2-m3` |
 | `REASONDB_PORT` | Server port | `4444` |
 | `REASONDB_HOST` | Server host | `127.0.0.1` |
 | `REASONDB_PATH` | Database file path | `data/reasondb.redb` |
@@ -233,7 +234,13 @@ Ingest defaults to **`markdown_aware`** structural chunking. Agentic (LLM) chunk
 
 ### Reranker cascade (optional)
 
-Set `REASONDB_RERANK_CASCADE=true` to score BM25 candidates with a local cross-encoder before LLM verify. LLM verify runs only when the top rerank score is below `REASONDB_RERANK_THRESHOLD` (default `0.55`). Build with `--features reranker` to load fastembed `BGERerankerBase` (CPU). Without the feature, a lexical fallback is used so CI stays green.
+Set `REASONDB_RERANK_CASCADE=true` to score BM25 candidates with a local cross-encoder before LLM verify. LLM verify runs only when the top rerank score is below `REASONDB_RERANK_THRESHOLD` (default `0.55`). Build with `--features reranker` (forwards from `reasondb-server` / `reasondb-cli`).
+
+**Default model:** `BAAI/bge-reranker-v2-m3` as an **INT8** ONNX from `onnx-community/bge-reranker-v2-m3-ONNX` (**~571 MB** download). Stock fastembed FP32 v2-m3 is ~2.27 GB and exceeds the ~2 GB RSS budget, so ReasonDB loads the INT8 graph via a user-defined ONNX path. Override with `REASONDB_RERANK_MODEL=bge-reranker-base` (**~279 MB**) to use the smaller English/Chinese base model.
+
+**Not default:** Qwen3-Reranker-0.6B — generative yes/no scoring is not in fastembed and needs a custom `ort` + chat-template path; kept out for reliability on CPU.
+
+Without `--features reranker`, a lexical fallback is used so CI stays green. The ONNX model is loaded **once** per process (shared).
 
 ## Server Configuration
 

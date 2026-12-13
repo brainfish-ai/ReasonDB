@@ -117,7 +117,7 @@ Notes on the script:
 - It creates the table through the API, ingests `tutorials/data/insurance/*.txt` with `generate_summaries=true` and `markdown_aware` chunking, then runs the 12 REASON cases (`--skip-xref`; set `SKIP_XREF=0` to add the cross-reference suite). It starts a fresh server and DB for each cell.
 - Token counts come from the server's `/metrics` counters, priced at live Gateway list prices (no cache discount). `SPEND_CAP_USD` is cumulative across cells.
 - `CELLS="new:true old:true"` runs a subset, and `PRIOR_CELLS` merges cell files from an earlier run into the summary.
-- The cascade cells need `WITH_RERANKER=1` (builds `--features reranker`, which needs OpenSSL headers or `OPENSSL_DIR`, and downloads BAAI/bge-reranker-base on first use). Budget about 1.5 GB RAM for the model.
+- The cascade cells need `WITH_RERANKER=1` (builds `--features reranker`, which needs OpenSSL headers or `OPENSSL_DIR`). Default local model is **bge-reranker-v2-m3 INT8** (~571 MB download; set `REASONDB_RERANK_MODEL=bge-reranker-base` for the smaller ~279 MB base). Budget under ~2 GB RSS for the shared process-wide model.
 - "Accuracy" is the harness's term-match pass rate, not a human-judged correctness score.
 
 #### Results: 2026-12-14 run (12 REASON cases, bge-reranker-base, threshold 0.55)

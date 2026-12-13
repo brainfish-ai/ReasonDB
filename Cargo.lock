@@ -5675,6 +5675,7 @@ dependencies = [
  "flate2",
  "futures",
  "hex",
+ "hf-hub",
  "md5",
  "parking_lot",
  "rand 0.9.5",

@@ -91,8 +91,8 @@ pub use model::{
 pub use query_decomposer::{DecomposedQuery, DomainContext, SubQuery};
 pub use ratelimit::{RateLimitConfig, RateLimitResult, RateLimitStore, RateLimitTier, RateLimiter};
 pub use rerank::{
-    cascade_decide, default_reranker, CascadeDecision, CrossEncoder, LexicalReranker, NullReranker,
-    RerankCandidate, RerankScore,
+    cascade_decide, configured_reranker_model, default_reranker, shared_reranker, CascadeDecision,
+    CrossEncoder, LexicalReranker, NullReranker, RerankCandidate, RerankScore, RerankerModelId,
 };
 pub use shard::{ScatterGatherResult, ShardMap, ShardRouter};
 pub use store::{open_database, NodeStore, StoreStats};
