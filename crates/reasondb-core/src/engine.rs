@@ -32,6 +32,8 @@ pub struct SearchConfig {
     /// Enable local cross-encoder rerank cascade before LLM verify (default off).
     pub rerank_cascade: bool,
     /// If the top rerank score is below this threshold, escalate to LLM verify.
+    /// Raw cross-encoder logits; the default depends on the reranker model
+    /// (see `RerankerModelId::default_confidence_threshold`).
     pub rerank_confidence_threshold: f32,
 }
 
@@ -45,7 +47,7 @@ impl Default for SearchConfig {
             parallel_branches: true,
             include_path: true,
             rerank_cascade: false,
-            rerank_confidence_threshold: 0.55,
+            rerank_confidence_threshold: crate::rerank::configured_rerank_threshold(),
         }
     }
 }
@@ -854,6 +856,16 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
                 })
                 .collect();
             let scores = reranker.score(query, &candidates);
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                let dump: Vec<(&str, f32)> =
+                    scores.iter().map(|s| (s.id.as_str(), s.score)).collect();
+                debug!(
+                    query = %query.chars().take(80).collect::<String>(),
+                    candidates = top.len(),
+                    scores = ?dump,
+                    "Rerank cascade scores"
+                );
+            }
             let decision =
                 crate::rerank::cascade_decide(scores, self.config.rerank_confidence_threshold);
             stats

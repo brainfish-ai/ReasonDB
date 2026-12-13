@@ -125,7 +125,7 @@ Environment variables override config file values. This is useful for:
 | `REASONDB_OLLAMA_BASE_URL` | Ollama server URL (only for `ollama` provider) | `http://localhost:11434/v1` |
 | `REASONDB_CHUNK_STRATEGY` | Default ingest chunking (`markdown_aware` or `agentic`) | `markdown_aware` |
 | `REASONDB_RERANK_CASCADE` | Enable local cross-encoder cascade before LLM verify | `false` |
-| `REASONDB_RERANK_THRESHOLD` | Escalate to LLM when top rerank score is below this | `0.55` |
+| `REASONDB_RERANK_THRESHOLD` | Escalate to LLM when top rerank score is below this (raw cross-encoder logit, not a probability) | Per model: `6.5` for `bge-reranker-v2-m3`, `0.55` for `bge-reranker-base` |
 | `REASONDB_RERANK_MODEL` | Local reranker model: `bge-reranker-v2-m3` (default) or `bge-reranker-base` | `bge-reranker-v2-m3` |
 | `REASONDB_PORT` | Server port | `4444` |
 | `REASONDB_HOST` | Server host | `127.0.0.1` |
@@ -234,7 +234,7 @@ Ingest defaults to **`markdown_aware`** structural chunking. Agentic (LLM) chunk
 
 ### Reranker cascade (optional)
 
-Set `REASONDB_RERANK_CASCADE=true` to score BM25 candidates with a local cross-encoder before LLM verify. LLM verify runs only when the top rerank score is below `REASONDB_RERANK_THRESHOLD` (default `0.55`). Build with `--features reranker` (forwards from `reasondb-server` / `reasondb-cli`).
+Set `REASONDB_RERANK_CASCADE=true` to score BM25 candidates with a local cross-encoder before LLM verify. LLM verify runs only when the top rerank score of a candidate batch is below `REASONDB_RERANK_THRESHOLD`. Scores are raw cross-encoder logits, so the right threshold depends on the model: the default is **6.5** for `bge-reranker-v2-m3` and **0.55** for `bge-reranker-base`. Set `REASONDB_RERANK_THRESHOLD` to override either one. The v2-m3 default was calibrated on the 12 insurance REASON cases and escalates about 40% of candidates there (see `docs/benchmarks.md`). It is a starting point: re-calibrate on your own corpus with `RUST_LOG=reasondb_core::engine=debug`, which logs every cascade score. Build with `--features reranker` (forwards from `reasondb-server` / `reasondb-cli`).
 
 **Default model:** `BAAI/bge-reranker-v2-m3` as an **INT8** ONNX from `onnx-community/bge-reranker-v2-m3-ONNX` (**~571 MB** download). Stock fastembed FP32 v2-m3 is ~2.27 GB and exceeds the ~2 GB RSS budget, so ReasonDB loads the INT8 graph via a user-defined ONNX path. Override with `REASONDB_RERANK_MODEL=bge-reranker-base` (**~279 MB**) to use the smaller English/Chinese base model.
 

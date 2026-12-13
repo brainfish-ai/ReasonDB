@@ -85,6 +85,23 @@ impl RerankerModelId {
         }
     }
 
+    /// Default cascade confidence threshold for this model.
+    ///
+    /// Both models emit **raw logits** (not probabilities), so their useful
+    /// thresholds live on different scales. `REASONDB_RERANK_THRESHOLD`
+    /// overrides this.
+    ///
+    /// - `BgeBase`: `0.55` (original default).
+    /// - `BgeV2M3`: `6.5`, calibrated on the 12 insurance REASON cases
+    ///   (see `docs/benchmarks.md`): top-of-batch logits range from about -1 to 8.2,
+    ///   and 6.5 escalates about 40% of candidates.
+    pub fn default_confidence_threshold(self) -> f32 {
+        match self {
+            Self::BgeV2M3 => 6.5,
+            Self::BgeBase => 0.55,
+        }
+    }
+
     /// Parse env/config aliases.
     pub fn parse(raw: &str) -> Option<Self> {
         let s = raw.trim().to_lowercase();
@@ -352,6 +369,16 @@ pub fn configured_reranker_model() -> RerankerModelId {
     RerankerModelId::from_env()
 }
 
+/// Cascade confidence threshold: `REASONDB_RERANK_THRESHOLD` if set and valid,
+/// otherwise the per-model default ([`RerankerModelId::default_confidence_threshold`]).
+pub fn configured_rerank_threshold() -> f32 {
+    std::env::var("REASONDB_RERANK_THRESHOLD")
+        .ok()
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or_else(|| configured_reranker_model().default_confidence_threshold())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,5 +436,11 @@ mod tests {
         );
         assert_eq!(RerankerModelId::parse("nope"), None);
         assert_eq!(RerankerModelId::default(), RerankerModelId::BgeV2M3);
+    }
+
+    #[test]
+    fn per_model_default_thresholds() {
+        assert!((RerankerModelId::BgeBase.default_confidence_threshold() - 0.55).abs() < 1e-6);
+        assert!((RerankerModelId::BgeV2M3.default_confidence_threshold() - 6.5).abs() < 1e-6);
     }
 }

@@ -149,10 +149,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         rerank_cascade: std::env::var("REASONDB_RERANK_CASCADE")
             .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
             .unwrap_or(false),
-        rerank_confidence_threshold: std::env::var("REASONDB_RERANK_THRESHOLD")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.55),
+        rerank_confidence_threshold: crate::rerank::configured_rerank_threshold(),
         ..Default::default()
     };
 

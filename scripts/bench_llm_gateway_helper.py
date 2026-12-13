@@ -92,7 +92,8 @@ def cmd_cost(a):
     print(f"{tin * pi + tout * po:.6f}")
 
 def cmd_cell(a):
-    bench, ing, m1, m2, model, cascade, out = a
+    bench, ing, m1, m2, model, cascade, out = a[:7]
+    reused = len(a) > 7 and a[7] == '1'
     b = json.load(open(bench))
     i = json.load(open(ing))
     s1, s2 = json.load(open(m1)), json.load(open(m2))
@@ -112,6 +113,7 @@ def cmd_cell(a):
         "ingest_calls": s1["calls"], "ingest_input_tokens": s1["input_tokens"], "ingest_output_tokens": s1["output_tokens"],
         "ingest_cost_usd_gateway_list": s1["input_tokens"] * pi + s1["output_tokens"] * po,
         "ingest_seconds": i.get("ingest_seconds"),
+        "ingest_reused": reused,
         "ingest_nodes": sum(d.get("nodes", 0) for d in i["docs"].values()),
         "ingest_summaries": sum(d.get("summaries_generated", 0) for d in i["docs"].values()),
         "rerank_candidates": b.get("rerank_candidates"), "rerank_escalated": b.get("rerank_escalated"),
@@ -159,7 +161,7 @@ def cmd_summary(a):
     L += ["", "## Ingest phase (generate_summaries=true, markdown_aware)", "",
           "| Model | Cascade | Nodes | Summaries | LLM calls | Input tok | Output tok | Ingest cost USD | Seconds |", "|---|---|---|---|---|---|---|---|---|"]
     for c in cells:
-        L.append(f"| {c['model']} | {'on' if c['cascade'] else 'off'} | {c['ingest_nodes']} | {c['ingest_summaries']} | {c['ingest_calls']} | {c['ingest_input_tokens']} | {c['ingest_output_tokens']} | {c['ingest_cost_usd_gateway_list']:.4f} | {f(c['ingest_seconds'], 1)} |")
+        L.append(f"| {c['model']} | {'on' if c['cascade'] else 'off'} | {c['ingest_nodes']} | {c['ingest_summaries']} | {c['ingest_calls']} | {c['ingest_input_tokens']} | {c['ingest_output_tokens']} | {c['ingest_cost_usd_gateway_list']:.4f} | {f(c['ingest_seconds'], 1)}{' (reused)' if c.get('ingest_reused') else ''} |")
     tot = sum(c["total_cost_usd_gateway_list"] for c in cells)
     L += ["", f"**Total estimated spend (ingest + query, gateway list price): USD {tot:.4f}**", ""]
     open(out, "w").write("\n".join(L))
