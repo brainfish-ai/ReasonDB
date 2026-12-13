@@ -33,6 +33,10 @@ struct Args {
     /// Limit the number of main suite cases (for spend control).
     #[arg(long)]
     case_limit: Option<usize>,
+
+    /// Skip the 5-query cross-reference `/v1/search` suite (REASON cases only).
+    #[arg(long, default_value_t = false)]
+    skip_xref: bool,
 }
 
 struct ReasonTest {
@@ -202,6 +206,10 @@ fn main() -> Result<()> {
     let mut total_llm_calls = 0u64;
     let mut total_estimated_cost = 0.0f64;
     let mut cost_samples = 0u64;
+    let mut cascade_candidates = 0u64;
+    let mut cascade_escalated = 0u64;
+    let mut cascade_rates: Vec<f64> = Vec::new();
+    let mut traces_fetched = 0u64;
 
     let suite: Vec<&ReasonTest> = match args.case_limit {
         Some(n) => TESTS.iter().take(n).collect(),
@@ -246,6 +254,22 @@ fn main() -> Result<()> {
                     let trace_url = format!("{base}/v1/tables/{}/traces/{tid}", args.table_id);
                     if let Ok(tr) = request(&client, "GET", &trace_url, None) {
                         if (200..300).contains(&tr.status) {
+                            traces_fetched += 1;
+                            if let Some(c) = tr.body.get("rerank_cascade") {
+                                if c.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
+                                    cascade_candidates +=
+                                        c.get("candidates").and_then(|v| v.as_u64()).unwrap_or(0);
+                                    cascade_escalated += c
+                                        .get("escalated_to_llm")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0);
+                                    if let Some(r) =
+                                        c.get("escalation_rate").and_then(|v| v.as_f64())
+                                    {
+                                        cascade_rates.push(r);
+                                    }
+                                }
+                            }
                             if let Some(u) = tr.body.get("llm_usage") {
                                 total_input_tokens +=
                                     u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -425,7 +449,8 @@ fn main() -> Result<()> {
     let mut xref_combined_scores = Vec::new();
     let mut xref_failures: Vec<(usize, String, String)> = Vec::new();
 
-    for (i, test) in CROSSREF_TESTS.iter().enumerate() {
+    let xref_suite: &[CrossRefTest] = if args.skip_xref { &[] } else { CROSSREF_TESTS };
+    for (i, test) in xref_suite.iter().enumerate() {
         let idx = i + 1;
         let t0 = Instant::now();
         match request(
@@ -536,7 +561,7 @@ fn main() -> Result<()> {
     println!(
         "  Queries with ≥1 cross-ref : {}/{}",
         xref_with_refs,
-        CROSSREF_TESTS.len()
+        xref_suite.len()
     );
     println!("  Avg primary recall        : {:.0}%", avg_primary * 100.0);
     println!(
@@ -576,6 +601,13 @@ fn main() -> Result<()> {
             "input_tokens": total_input_tokens,
             "output_tokens": total_output_tokens,
             "estimated_cost_usd": if cost_samples > 0 { Some(total_estimated_cost) } else { None::<f64> },
+            "traces_fetched": traces_fetched,
+            "rerank_candidates": cascade_candidates,
+            "rerank_escalated": cascade_escalated,
+            "escalation_rate": if cascade_candidates > 0 { Some(cascade_escalated as f64 / cascade_candidates as f64) } else { None::<f64> },
+            "escalation_rate_per_query_avg": if cascade_rates.is_empty() { None::<f64> } else { Some(mean(&cascade_rates)) },
+            "passed": passed,
+            "cases": suite.len(),
             "xref_avg_primary": avg_primary,
             "xref_avg_combined": avg_combined,
         });

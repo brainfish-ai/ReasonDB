@@ -122,11 +122,10 @@ mod fastembed_impl {
         pub fn bge_base() -> Result<Self, String> {
             use fastembed::{RerankInitOptions, TextRerank};
             // Prefer Base over v2-m3 for smaller download / CI friendliness.
-            let model = TextRerank::try_new(RerankInitOptions {
-                model_name: fastembed::RerankerModel::BGERerankerBase,
-                show_download_progress: true,
-                ..Default::default()
-            })
+            let model = TextRerank::try_new(
+                RerankInitOptions::new(fastembed::RerankerModel::BGERerankerBase)
+                    .with_show_download_progress(true),
+            )
             .map_err(|e| format!("failed to load BGERerankerBase: {e}"))?;
             Ok(Self {
                 model: Mutex::new(model),
@@ -140,10 +139,10 @@ mod fastembed_impl {
                 return vec![];
             }
             let docs: Vec<&str> = candidates.iter().map(|c| c.text.as_str()).collect();
-            let Ok(mut model) = self.model.lock() else {
+            let Ok(model) = self.model.lock() else {
                 return NullReranker.score(query, candidates);
             };
-            match model.rerank(query, docs, false, None) {
+            match model.rerank(query, docs, false, Some(8)) {
                 Ok(results) => {
                     let mut out: Vec<RerankScore> = results
                         .into_iter()
@@ -186,6 +185,13 @@ pub fn default_reranker() -> Box<dyn CrossEncoder> {
     {
         Box::new(LexicalReranker)
     }
+}
+
+/// Process-wide shared reranker. The ONNX model is loaded once on first use
+/// (loading it per query cost ~15-20 s and several GB of RAM per query).
+pub fn shared_reranker() -> &'static dyn CrossEncoder {
+    static SHARED: std::sync::OnceLock<Box<dyn CrossEncoder>> = std::sync::OnceLock::new();
+    SHARED.get_or_init(default_reranker).as_ref()
 }
 
 #[cfg(test)]

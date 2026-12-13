@@ -836,7 +836,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         // Optional local cross-encoder cascade: score full node text and skip
         // LLM verify when confidence is high enough.
         if self.config.rerank_cascade && !top.is_empty() {
-            let reranker = crate::rerank::default_reranker();
+            let reranker = crate::rerank::shared_reranker();
             let candidates: Vec<crate::rerank::RerankCandidate> = top
                 .iter()
                 .map(|n| {

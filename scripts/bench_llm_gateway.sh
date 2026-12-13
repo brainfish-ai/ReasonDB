@@ -93,7 +93,7 @@ start_server() {
   ./target/release/reasondb serve \
     --host 127.0.0.1 --port "$PORT" \
     --db-path "$DB_DIR/data/reasondb.redb" \
-    >"$DB_DIR/server-$model-cascade$cascade.log" 2>&1 &
+    >"$DB_DIR/server-${model//\//_}-cascade$cascade.log" 2>&1 &
   SERVER_PID=$!
 
   for _ in $(seq 1 60); do
@@ -102,173 +102,81 @@ start_server() {
     fi
     sleep 0.5
   done
-  echo "ERROR: server failed to start; see $DB_DIR/server-$model-cascade$cascade.log" >&2
+  echo "ERROR: server failed to start; see $DB_DIR/server-${model//\//_}-cascade$cascade.log" >&2
   exit 1
 }
 
-ingest_insurance() {
-  if [[ "${SKIP_INGEST:-0}" == "1" ]]; then
-    echo "==> Skipping ingest (SKIP_INGEST=1)"
-    return 0
-  fi
-  echo "==> Ingesting insurance tutorial data into $TABLE"
-  # Prefer seed helper if present; otherwise curl ingest endpoints.
-  if [[ -x ./target/release/reasondb-seed-docs ]]; then
-    ./target/release/reasondb-seed-docs \
-      --base-url "$BASE_URL" \
-      --table "$TABLE" \
-      --table-id "$TABLE_ID" \
-      --dir tutorials/data/insurance || true
-  fi
-  # Ensure table exists
-  curl -sf -X POST "$BASE_URL/v1/tables" \
-    -H 'content-type: application/json' \
-    -d "{\"name\":\"$TABLE\",\"id\":\"$TABLE_ID\"}" >/dev/null 2>&1 || true
-
-  shopt -s nullglob
-  local files=(tutorials/data/insurance/*.{md,txt,pdf,html} tutorials/data/insurance/**/*.{md,txt,pdf,html})
-  if [[ ${#files[@]} -eq 0 ]]; then
-    files=(tutorials/data/insurance/*)
-  fi
-  for f in "${files[@]}"; do
-    [[ -f "$f" ]] || continue
-    case "$f" in
-      *.md|*.txt|*.pdf|*.html|*.htm) ;;
-      *) continue ;;
-    esac
-    curl -sf -X POST "$BASE_URL/v1/documents/upload?table_id=$TABLE_ID" \
-      -F "file=@${f}" \
-      -F "chunk_strategy=markdown_aware" \
-      -F "generate_summaries=true" >/dev/null || \
-    curl -sf -X POST "$BASE_URL/v1/ingest/file" \
-      -F "file=@${f}" \
-      -F "table_id=$TABLE_ID" \
-      -F "chunk_strategy=markdown_aware" >/dev/null || true
-  done
-  # Wait for jobs to drain
-  sleep 5
-  for _ in $(seq 1 120); do
-    pending="$(curl -sf "$BASE_URL/v1/jobs?status=pending" 2>/dev/null | grep -c '"id"' || true)"
-    running="$(curl -sf "$BASE_URL/v1/jobs?status=running" 2>/dev/null | grep -c '"id"' || true)"
-    if [[ "${pending:-0}" == "0" && "${running:-0}" == "0" ]]; then
-      break
-    fi
-    sleep 2
-  done
-}
+CELL_FILES=()
+SPENT="0"
+MAX_CELL="0"
+HELPER="$ROOT/scripts/bench_llm_gateway_helper.py"
 
 run_one() {
   local model="$1"
   local cascade="$2"
   local tag="model-$(echo "$model" | tr '/' '_')-cascade-${cascade}"
   local json_out="$OUT_DIR/insurance-$TS-$tag.json"
-  local md_out="$OUT_DIR/insurance-$TS-$tag.md"
+  local ing_out="$DB_DIR/ingest-$TS-$tag.json"
+  local m1="$DB_DIR/m1-$tag.json" m2="$DB_DIR/m2-$tag.json"
+  local cell_out="$OUT_DIR/insurance-$TS-$tag.cell.json"
+
+  # Cumulative spend cap: skip a cell that could exceed the cap, assuming it costs as much as the priciest cell so far.
+  if [[ -n "$SPEND_CAP_USD" ]] && python3 -c "import sys; sys.exit(0 if float('$SPENT') + float('$MAX_CELL') > float('$SPEND_CAP_USD') else 1)"; then
+    echo "SPEND CAP: spent=$SPENT + max_cell=$MAX_CELL > cap=$SPEND_CAP_USD; skipping $model cascade=$cascade" >&2
+    return 0
+  fi
 
   echo "==> Matrix cell: model=$model cascade=$cascade"
   start_server "$model" "$cascade"
-  ingest_insurance
+  python3 "$HELPER" ingest "$BASE_URL" "$TABLE" "$ROOT/tutorials/data/insurance" markdown_aware true >"$ing_out"
+  local tid
+  tid="$(python3 -c "import json;print(json.load(open('$ing_out'))['table_id'])")"
+  python3 "$HELPER" metrics "$BASE_URL" >"$m1"
 
   local extra=()
+  # REASON cases only by default, so metrics diffs reflect the matrix (set SKIP_XREF=0 to add the /v1/search xref suite).
+  if [[ "${SKIP_XREF:-1}" == "1" ]]; then
+    extra+=(--skip-xref)
+  fi
   if [[ -n "$CASE_LIMIT" ]]; then
     extra+=(--case-limit "$CASE_LIMIT")
   fi
-
-  # Prefer insurance bench flags if present; fall back to positional-less run.
   set +e
   ./target/release/reasondb-bench-insurance \
     --base-url "$BASE_URL" \
     --table "$TABLE" \
-    --table-id "$TABLE_ID" \
+    --table-id "$tid" \
     --json-out "$json_out" \
     "${extra[@]}" \
     | tee "$OUT_DIR/insurance-$TS-$tag.txt"
   local rc=${PIPESTATUS[0]}
   set -e
-
-  {
-    echo "## $tag"
-    echo
-    echo "- model: \`$model\`"
-    echo "- cascade: \`$cascade\`"
-    echo "- exit: $rc"
-    echo "- json: \`$json_out\`"
-    echo
-    if [[ -f "$json_out" ]]; then
-      python3 - "$json_out" <<'PY' || true
-import json,sys
-p=sys.argv[1]
-try:
-  d=json.load(open(p))
-except Exception as e:
-  print(f"(could not parse json: {e})")
-  raise SystemExit
-# Best-effort field extraction across harness versions
-def g(*keys, default=None):
-  cur=d
-  for k in keys:
-    if isinstance(cur, dict) and k in cur: cur=cur[k]
-    else: return default
-  return cur
-acc = g('accuracy') or g('summary','accuracy') or g('pass_rate')
-calls = g('llm_calls') or g('summary','llm_calls') or g('total_llm_calls')
-tin = g('input_tokens') or g('summary','input_tokens') or g('tokens','input')
-tout = g('output_tokens') or g('summary','output_tokens') or g('tokens','output')
-cost = g('estimated_cost_usd') or g('summary','estimated_cost_usd')
-p50 = g('latency_p50_ms') or g('summary','p50_ms') or g('p50_ms')
-p95 = g('latency_p95_ms') or g('summary','p95_ms') or g('p95_ms')
-print(f"| accuracy | {acc} |")
-print(f"| llm_calls | {calls} |")
-print(f"| input_tokens | {tin} |")
-print(f"| output_tokens | {tout} |")
-print(f"| estimated_cost_usd | {cost} |")
-print(f"| p50_ms | {p50} |")
-print(f"| p95_ms | {p95} |")
-PY
-    fi
-    echo
-  } >>"$SUMMARY"
-
-  if [[ -n "$SPEND_CAP_USD" && -f "$json_out" ]]; then
-    set +e
-    python3 - "$json_out" "$SPEND_CAP_USD" <<'PY'
-import json,sys
-d=json.load(open(sys.argv[1]))
-cap=float(sys.argv[2])
-cost=d.get('estimated_cost_usd') or (d.get('summary') or {}).get('estimated_cost_usd') or 0
-if float(cost or 0) > cap:
-  print(f"SPEND CAP EXCEEDED: {cost} > {cap}", flush=True)
-  raise SystemExit(42)
-PY
-    local spend_rc=$?
-    set -e
-    if [[ $spend_rc -eq 42 ]]; then
-      echo "Aborting matrix: spend cap exceeded" >&2
-      exit 42
-    fi
-  fi
+  python3 "$HELPER" metrics "$BASE_URL" >"$m2"
+  local cell_cost
+  cell_cost="$(python3 "$HELPER" cell "$json_out" "$ing_out" "$m1" "$m2" "$model" "$cascade" "$cell_out")"
+  CELL_FILES+=("$cell_out")
+  SPENT="$(python3 -c "print(float('$SPENT') + float('$cell_cost'))")"
+  MAX_CELL="$(python3 -c "print(max(float('$MAX_CELL'), float('$cell_cost')))")"
+  echo "==> cell cost (gateway list price) = $cell_cost USD; cumulative = $SPENT USD; bench exit = $rc"
 }
 
-{
-  echo "# ReasonDB LLM Gateway Benchmark"
-  echo
-  echo "Timestamp: $TS"
-  echo
-  echo "Provider: Vercel AI Gateway (\`https://ai-gateway.vercel.sh/v1\`)"
-  echo
-  echo "| Cell | Notes |"
-  echo "|---|---|"
-  echo "| old default | \`$MODEL_OLD\` |"
-  echo "| new default | \`$MODEL_NEW\` |"
-  echo "| cascade | REASONDB_RERANK_CASCADE on/off |"
-  if [[ -n "$CASE_LIMIT" ]]; then echo "| case_limit | $CASE_LIMIT |"; fi
-  if [[ -n "$SPEND_CAP_USD" ]]; then echo "| spend_cap_usd | $SPEND_CAP_USD |"; fi
-  echo
-} >"$SUMMARY"
+# CELLS selects matrix cells (default: all four). PRIOR_CELLS is a space-separated list of
+# *.cell.json files from an earlier run that are merged into the summary and counted toward the spend cap.
+CELLS="${CELLS:-old:false new:false new:true old:true}"
+for pc in ${PRIOR_CELLS:-}; do
+  CELL_FILES+=("$pc")
+  pc_cost="$(python3 -c "import json;print(json.load(open('$pc'))['total_cost_usd_gateway_list'])")"
+  SPENT="$(python3 -c "print(float('$SPENT') + float('$pc_cost'))")"
+  MAX_CELL="$(python3 -c "print(max(float('$MAX_CELL'), float('$pc_cost')))")"
+done
+for cell in $CELLS; do
+  case "${cell%%:*}" in
+    old) m="$MODEL_OLD" ;;
+    new) m="$MODEL_NEW" ;;
+    *) echo "bad cell $cell" >&2; exit 2 ;;
+  esac
+  run_one "$m" "${cell##*:}"
+done
 
-run_one "$MODEL_OLD" "false"
-run_one "$MODEL_NEW" "false"
-run_one "$MODEL_NEW" "true"
-run_one "$MODEL_OLD" "true"
-
-echo "==> Done. Summary: $SUMMARY"
-echo "$SUMMARY"
+python3 "$HELPER" summary "$SUMMARY" "$TS" "$CASE_LIMIT" "$SPEND_CAP_USD" "${CELL_FILES[@]}"
+echo "==> Done. Summary: $SUMMARY (cumulative est. spend $SPENT USD)"

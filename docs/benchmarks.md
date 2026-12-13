@@ -111,3 +111,24 @@ make bench          # criterion only
 make bench-http     # HTTP only (expects server on :4444)
 make bench-all      # scripts/run_benchmarks.sh
 ```
+
+Notes on the script:
+
+- It creates the table through the API, ingests `tutorials/data/insurance/*.txt` with `generate_summaries=true` and `markdown_aware` chunking, then runs the 12 REASON cases (`--skip-xref`; set `SKIP_XREF=0` to add the cross-reference suite). It starts a fresh server and DB for each cell.
+- Token counts come from the server's `/metrics` counters, priced at live Gateway list prices (no cache discount). `SPEND_CAP_USD` is cumulative across cells.
+- `CELLS="new:true old:true"` runs a subset, and `PRIOR_CELLS` merges cell files from an earlier run into the summary.
+- The cascade cells need `WITH_RERANKER=1` (builds `--features reranker`, which needs OpenSSL headers or `OPENSSL_DIR`, and downloads BAAI/bge-reranker-base on first use). Budget about 1.5 GB RAM for the model.
+- "Accuracy" is the harness's term-match pass rate, not a human-judged correctness score.
+
+#### Results: 2026-12-14 run (12 REASON cases, bge-reranker-base, threshold 0.55)
+
+See `benches/results/RESULTS-llm-gateway-20261213T222359Z.md` for the full tables (query, trace and ingest phases).
+
+| Model | Cascade | Pass (term match) | LLM calls | Input tok | Output tok | Query cost | p50 | p95 | Escalation |
+|---|---|---|---|---|---|---|---|---|---|
+| openai/gpt-4o | off | 11/12 | 44 | 120,938 | 1,263 | $0.3150 | 0.94 s | 1.34 s | n/a |
+| openai/gpt-6-luna | off | 11/12 | 44 | 121,514 | 16,975 | $0.0206 | 4.50 s | 5.96 s | n/a |
+| openai/gpt-6-luna | on | 11/12 | 31 | 74,755 | 11,420 | $0.0132 | 9.59 s | 12.56 s | 58.8% |
+| openai/gpt-4o | on | 11/12 | 32 | 84,649 | 889 | $0.2205 | 6.33 s | 9.31 s | 70.2% |
+
+Ingest cost (summaries for 1,927 nodes) was $2.98 with gpt-4o and $0.24 with gpt-6-luna. The cascade cut query LLM calls by about 30% on both models, but added latency on this shared CPU-only machine. The cascade cells ran after fixing the reranker so it loads once per process rather than once per query.
