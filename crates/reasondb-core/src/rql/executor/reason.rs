@@ -25,7 +25,8 @@ use crate::text_index::TextIndex;
 use crate::trace::{
     BeamDocumentTrace, BeamReasoningStep, BeamReasoningTrace, Bm25SelectionTrace,
     DecompositionTrace, DomainContextTrace, FinalResultTrace, LeafVerificationTrace,
-    LlmRankingTrace, QueryTrace, StructuralFilterTrace, SubQueryTrace, TreeGrepScoreTrace,
+    LlmRankingTrace, LlmUsageTrace, QueryTrace, RerankCascadeTrace, StructuralFilterTrace,
+    SubQueryTrace, TreeGrepScoreTrace,
 };
 use crate::tree_grep;
 
@@ -38,6 +39,22 @@ use super::types::{
 const MAX_CANDIDATES: usize = 100;
 const SAFE_TABLE_SIZE: usize = 1000;
 const MAX_CONCURRENT: usize = 5;
+
+#[derive(Debug, Default, Clone)]
+struct CascadeStats {
+    candidates: usize,
+    escalated: usize,
+    top_score: f32,
+}
+
+fn reasoner_usage_snapshot<R: ReasoningEngine + ?Sized>(reasoner: &R) -> Option<LlmUsageTrace> {
+    reasoner.usage_snapshot().map(|agg| LlmUsageTrace {
+        calls: agg.calls,
+        input_tokens: agg.input_tokens,
+        output_tokens: agg.output_tokens,
+        estimated_cost_usd: agg.estimated_cost_usd,
+    })
+}
 
 // ==================== Candidate Document ====================
 
@@ -119,6 +136,9 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     // Generate a unique trace ID for this query
     let trace_id = format!("trc_{}", uuid_short());
 
+    reasoner.usage_reset();
+    reasoner.usage_set_phase("query");
+
     // LIMIT controls how many results to return; reason over more to find the best ones
     let result_limit = query.limit.as_ref().map(|l| l.count).unwrap_or(10);
     let target_docs = (result_limit * 2).clamp(6, 20);
@@ -126,6 +146,13 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     let config = SearchConfig {
         min_confidence: min_confidence.unwrap_or(0.3),
         max_results: result_limit,
+        rerank_cascade: std::env::var("REASONDB_RERANK_CASCADE")
+            .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .unwrap_or(false),
+        rerank_confidence_threshold: std::env::var("REASONDB_RERANK_THRESHOLD")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.55),
         ..Default::default()
     };
 
@@ -481,7 +508,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     // PHASE 4: Deep LLM reasoning — passes sub-queries so Phase 4 can
     // verify sub-query BM25 hits with the vocabulary-matched query text.
     // ---------------------------------------------------------------
-    let (all_matches, total_llm_calls, docs_processed, beam_doc_traces) =
+    let (all_matches, total_llm_calls, docs_processed, beam_doc_traces, cascade_stats) =
         execute_parallel_reasoning_with_trace(
             &engine,
             ranked_candidates,
@@ -498,6 +525,26 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         total_llm_calls,
         documents: beam_doc_traces,
     };
+
+    let rerank_cascade = if engine.config().rerank_cascade || cascade_stats.candidates > 0 {
+        let escalation_rate = if cascade_stats.candidates == 0 {
+            0.0
+        } else {
+            cascade_stats.escalated as f32 / cascade_stats.candidates as f32
+        };
+        Some(RerankCascadeTrace {
+            enabled: engine.config().rerank_cascade,
+            candidates: cascade_stats.candidates,
+            escalated_to_llm: cascade_stats.escalated,
+            escalation_rate,
+            top_score: cascade_stats.top_score,
+            confidence_threshold: engine.config().rerank_confidence_threshold,
+        })
+    } else {
+        None
+    };
+
+    let llm_usage = reasoner_usage_snapshot(reasoner.as_ref());
 
     send_progress(
         &progress_tx,
@@ -599,6 +646,8 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         llm_ranking: phase3_trace,
         beam_reasoning: phase4_trace,
         final_results,
+        llm_usage,
+        rerank_cascade,
     };
 
     if let Err(e) = store.save_trace(&trace) {
@@ -990,6 +1039,9 @@ fn merge_search_responses(
         stats.nodes_pruned += resp.stats.nodes_pruned;
         stats.llm_calls += resp.stats.llm_calls;
         stats.depth_reached = stats.depth_reached.max(resp.stats.depth_reached);
+        stats.rerank_candidates += resp.stats.rerank_candidates;
+        stats.rerank_escalated += resp.stats.rerank_escalated;
+        stats.rerank_top_score = stats.rerank_top_score.max(resp.stats.rerank_top_score);
 
         for result in resp.results {
             by_node
@@ -1031,12 +1083,19 @@ async fn execute_parallel_reasoning_with_trace<R: ReasoningEngine + Send + Sync 
     min_confidence: Option<f32>,
     query: &Query,
     progress_tx: &Option<mpsc::Sender<ReasonProgress>>,
-) -> (Vec<DocumentMatch>, usize, usize, Vec<BeamDocumentTrace>) {
+) -> (
+    Vec<DocumentMatch>,
+    usize,
+    usize,
+    Vec<BeamDocumentTrace>,
+    CascadeStats,
+) {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let total_docs = candidates.len();
     let mut all_matches: Vec<DocumentMatch> = Vec::new();
     let mut total_llm_calls = 1;
+    let mut cascade_stats = CascadeStats::default();
     let mut docs_completed: usize = 0;
     let mut beam_doc_traces: Vec<BeamDocumentTrace> = Vec::new();
     let target_results = query.limit.as_ref().map(|l| l.count).unwrap_or(10);
@@ -1199,6 +1258,10 @@ async fn execute_parallel_reasoning_with_trace<R: ReasoningEngine + Send + Sync 
             match search_result {
                 Ok(response) => {
                     total_llm_calls += response.stats.llm_calls;
+                    cascade_stats.candidates += response.stats.rerank_candidates;
+                    cascade_stats.escalated += response.stats.rerank_escalated;
+                    cascade_stats.top_score =
+                        cascade_stats.top_score.max(response.stats.rerank_top_score);
 
                     let mut nodes_for_doc: Vec<MatchedNode> = Vec::new();
                     let mut best_confidence: f32 = 0.0;
@@ -1293,6 +1356,7 @@ async fn execute_parallel_reasoning_with_trace<R: ReasoningEngine + Send + Sync 
         total_llm_calls,
         docs_processed,
         beam_doc_traces,
+        cascade_stats,
     )
 }
 

@@ -60,3 +60,5 @@ openssl = { version = "0.10", features = ["vendored"], optional = true }
 [features]
 default = []
 vendored-openssl = ["openssl"]
+# Local cross-encoder reranker (forwards through server → core)
+reranker = ["reasondb-server/reranker", "reasondb-core/reranker"]

@@ -10,6 +10,8 @@ description = "Core library for ReasonDB - models, storage, and reasoning engine
 default = []
 # Enable AWS Bedrock provider (requires Rust 1.91+)
 bedrock = ["aws-config", "aws-sdk-bedrockruntime"]
+# Local cross-encoder reranker (downloads ONNX model on first use; keep off in CI)
+reranker = ["dep:fastembed"]
 
 [dependencies]
 # Serialization
@@ -54,6 +56,7 @@ rig.workspace = true
 schemars.workspace = true
 aws-config = { workspace = true, optional = true }
 aws-sdk-bedrockruntime = { workspace = true, optional = true }
+fastembed = { version = "4", optional = true }
 
 # Concurrency (hot-swap reasoner)
 arc-swap = "1"

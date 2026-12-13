@@ -289,6 +289,7 @@ fn bench_tree_traversal(c: &mut Criterion) {
             min_confidence: 0.2,
             parallel_branches: true,
             include_path: true,
+            ..Default::default()
         },
     );
 
