@@ -150,8 +150,8 @@ fn v1_routes<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         .route("/auth/keys/{id}/rotate", post(auth::rotate_key::<R>))
         // Cluster
         .nest("/cluster", cluster::cluster_routes::<R>())
-        // Backup & Recovery
-        .nest("", backup::routes::<R>())
+        // Backup & Recovery (axum 0.8 forbids nesting at ""; merge instead)
+        .merge(backup::routes::<R>())
         // Plugins
         .route("/plugins", get(plugins::list_plugins::<R>))
         .route("/plugins/{name}", get(plugins::get_plugin::<R>))

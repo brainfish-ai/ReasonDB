@@ -87,10 +87,22 @@ The insurance RAG harness is also Rust:
 RUSTC_WRAPPER="" cargo run --release -p reasondb-bench --bin reasondb-bench-insurance -- \
   --base-url http://127.0.0.1:4444 \
   --table aia_insurance \
-  --table-id tbl_93301215
+  --table-id tbl_93301215 \
+  --case-limit 12 \
+  --json-out benches/results/insurance.json
 ```
 
-This measures **REASON** quality/latency and **does** require a configured LLM provider. Do not claim those numbers were collected unless `REASONDB_LLM_API_KEY` (or equivalent) was present for the run.
+This measures **REASON** quality/latency and **does** require a configured LLM provider. Do not claim those numbers were collected unless `REASONDB_LLM_API_KEY` / `AI_GATEWAY_API_KEY` (or equivalent) was present for the run.
+
+### Vercel AI Gateway matrix (recommended for cost/correctness comparisons)
+
+```bash
+export AI_GATEWAY_API_KEY=...
+# Optional: CASE_LIMIT=3 SPEND_CAP_USD=2.00 GATEWAY_MODEL_NEW=openai/gpt-6-luna
+./scripts/bench_llm_gateway.sh
+```
+
+Runs old default (`openai/gpt-4o`) vs new cheap default (`openai/gpt-6-luna`) with cascade on/off, writes `benches/results/RESULTS-llm-gateway-<timestamp>.md`.
 
 ## Makefile helpers
 
