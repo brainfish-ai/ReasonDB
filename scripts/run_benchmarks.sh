@@ -25,6 +25,7 @@ TS="$(date -u +%Y%m%dT%H%M%SZ)"
 SUMMARY="$OUT_DIR/RESULTS-$TS.md"
 CRITERION_LOG="$OUT_DIR/criterion-$TS.log"
 HTTP_JSON="$OUT_DIR/http-$TS.json"
+HTTP_MD="$OUT_DIR/http-$TS.md"
 
 hw_specs() {
   echo "### Environment"
@@ -83,7 +84,6 @@ if [[ "${SKIP_CRITERION:-0}" != "1" ]]; then
     echo "### Extracted timings"
     echo
     echo '```'
-    # Criterion prints lines like: time: [x ns y ns z ns]
     grep -E '^[A-Za-z0-9_/<]+|time:' "$CRITERION_LOG" | sed 's/\x1b\[[0-9;]*m//g' | head -200
     echo '```'
     echo
@@ -104,7 +104,11 @@ if [[ "${SKIP_HTTP:-0}" != "1" ]]; then
     echo "ERROR: server not reachable at $BASE_URL" >&2
     exit 1
   fi
-  python3 "$ROOT/scripts/bench_http.py" --base-url "$BASE_URL" --iterations "${HTTP_ITERS:-40}" --json-out "$HTTP_JSON" \
+  cargo run --release -p reasondb-bench --bin reasondb-bench-http -- \
+    --base-url "$BASE_URL" \
+    --iterations "${HTTP_ITERS:-40}" \
+    --json-out "$HTTP_JSON" \
+    --markdown-out "$HTTP_MD" \
     | tee "$OUT_DIR/http-$TS.txt"
 
   {
@@ -113,26 +117,14 @@ if [[ "${SKIP_HTTP:-0}" != "1" ]]; then
     echo "Command:"
     echo
     echo '```bash'
-    echo "python3 scripts/bench_http.py --base-url $BASE_URL --iterations ${HTTP_ITERS:-40}"
+    echo "cargo run --release -p reasondb-bench --bin reasondb-bench-http -- --base-url $BASE_URL --iterations ${HTTP_ITERS:-40}"
     echo '```'
     echo
-    if [[ -f "$HTTP_JSON" ]]; then
-      HTTP_JSON_PATH="$HTTP_JSON" python3 - <<'PY'
-import json
-import os
-from pathlib import Path
-
-data = json.loads(Path(os.environ["HTTP_JSON_PATH"]).read_text())
-print("| Endpoint | p50 (ms) | p95 (ms) | p99 (ms) | mean (ms) | QPS | ok/fail |")
-print("|---|---:|---:|---:|---:|---:|---|")
-for row in data["results"]:
-    name = row["name"].replace("|", "\\|")
-    print(
-        f"| `{name}` | {row['p50_ms']} | {row['p95_ms']} | {row['p99_ms']} | "
-        f"{row['mean_ms']} | {row['qps']} | {row['ok']}/{row['fail']} |"
-    )
-PY
+    if [[ -f "$HTTP_MD" ]]; then
+      cat "$HTTP_MD"
       echo
+    fi
+    if [[ -f "$HTTP_JSON" ]]; then
       echo "JSON: \`$HTTP_JSON\`"
       echo
     fi

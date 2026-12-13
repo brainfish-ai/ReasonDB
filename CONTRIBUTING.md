@@ -52,18 +52,16 @@ make docker-down      # stop
 
 See the root [docker-compose.yml](docker-compose.yml). For a **consumer-style** run (no build), use the published image and a minimal compose as in the [Quick Start](https://reason-db.devdoc.sh/documentation/page/quickstart) docs.
 
-### Optional: Desktop client (Tauri)
-
-If you work on the ReasonDB Client app:
+### Web UI (Rust) and optional desktop client
 
 ```bash
-make client-install      # npm install in apps/reasondb-client
-make client-dev          # web dev server
-make client-app          # Tauri desktop app (dev)
-make client-app-build    # production build
+make client-dev          # Rust web UI (reasondb-webui) on :5173
+make client-build        # release build of reasondb-webui
+make client-app          # optional Tauri desktop app (dev)
+make client-app-build    # optional Tauri production build
 ```
 
-See [apps/reasondb-client/README.md](apps/reasondb-client/README.md) for client-specific tests and scripts.
+The primary web console is `crates/reasondb-webui`. The TypeScript/Tauri app under `apps/reasondb-client` remains for packaged desktop releases — see its README.
 
 ## Submitting changes
 

@@ -1,0 +1,469 @@
+//! Thin ReasonDB REST client used by the web UI (server-side).
+
+#![allow(dead_code)]
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use thiserror::Error;
+
+use crate::state::ConnectionConfig;
+
+#[derive(Debug, Error)]
+pub enum ApiError {
+    #[error("request failed: {0}")]
+    Transport(#[from] reqwest::Error),
+    #[error("API error ({status}): {message}")]
+    Api { status: u16, message: String },
+    #[error("invalid response: {0}")]
+    Invalid(String),
+}
+
+impl ApiError {
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::Transport(e) => format!("Could not reach ReasonDB: {e}"),
+            Self::Api { status, message } => format!("HTTP {status}: {message}"),
+            Self::Invalid(m) => m.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ReasonDbApi {
+    client: reqwest::Client,
+    config: ConnectionConfig,
+}
+
+impl ReasonDbApi {
+    pub fn new(config: ConnectionConfig) -> Self {
+        Self {
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .expect("reqwest client"),
+            config,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{}", self.config.api_url, path)
+    }
+
+    fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(key) = &self.config.api_key {
+            req.header("X-API-Key", key)
+        } else {
+            req
+        }
+    }
+
+    async fn parse_json<T: for<'de> Deserialize<'de>>(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<T, ApiError> {
+        let status = response.status();
+        let body = response.text().await?;
+        if !status.is_success() {
+            let message = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| {
+                    v.get("message")
+                        .and_then(|m| m.as_str())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            v.get("error").and_then(|e| match e {
+                                Value::String(s) => Some(s.clone()),
+                                Value::Object(o) => o
+                                    .get("message")
+                                    .and_then(|m| m.as_str())
+                                    .map(str::to_string),
+                                _ => None,
+                            })
+                        })
+                })
+                .unwrap_or_else(|| {
+                    if body.is_empty() {
+                        status
+                            .canonical_reason()
+                            .unwrap_or("request failed")
+                            .to_string()
+                    } else {
+                        body.chars().take(300).collect()
+                    }
+                });
+            return Err(ApiError::Api {
+                status: status.as_u16(),
+                message,
+            });
+        }
+        serde_json::from_str(&body).map_err(|e| ApiError::Invalid(format!("{e}: {body}")))
+    }
+
+    // ── Health ──────────────────────────────────────────────────────────
+
+    pub async fn health(&self) -> Result<HealthResponse, ApiError> {
+        let req = self.apply_auth(self.client.get(self.url("/health")));
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+
+    // ── Tables ──────────────────────────────────────────────────────────
+
+    pub async fn list_tables(&self) -> Result<ListTablesResponse, ApiError> {
+        let req = self.apply_auth(self.client.get(self.url("/v1/tables")));
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+
+    pub async fn get_table(&self, table_id: &str) -> Result<TableResponse, ApiError> {
+        let path = format!("/v1/tables/{}", urlencoding(table_id));
+        let req = self.apply_auth(self.client.get(self.url(&path)));
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+
+    pub async fn create_table(
+        &self,
+        name: &str,
+        description: Option<&str>,
+    ) -> Result<TableResponse, ApiError> {
+        let body = CreateTableRequest {
+            name: name.to_string(),
+            description: description
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        };
+        let req = self
+            .apply_auth(self.client.post(self.url("/v1/tables")))
+            .json(&body);
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+
+    pub async fn get_table_documents(
+        &self,
+        table_id: &str,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<TableDocumentsResponse, ApiError> {
+        let mut path = format!("/v1/tables/{}/documents", urlencoding(table_id));
+        let mut qs = Vec::new();
+        if let Some(l) = limit {
+            qs.push(format!("limit={l}"));
+        }
+        if let Some(o) = offset {
+            qs.push(format!("offset={o}"));
+        }
+        if !qs.is_empty() {
+            path.push('?');
+            path.push_str(&qs.join("&"));
+        }
+        let req = self.apply_auth(self.client.get(self.url(&path)));
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+
+    // ── Documents ───────────────────────────────────────────────────────
+
+    pub async fn get_document(&self, document_id: &str) -> Result<DocumentDetail, ApiError> {
+        let path = format!("/v1/documents/{}", urlencoding(document_id));
+        let req = self.apply_auth(self.client.get(self.url(&path)));
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+
+    pub async fn get_document_nodes(
+        &self,
+        document_id: &str,
+    ) -> Result<Vec<NodeSummary>, ApiError> {
+        let path = format!("/v1/documents/{}/nodes", urlencoding(document_id));
+        let req = self.apply_auth(self.client.get(self.url(&path)));
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+
+    pub async fn get_document_tree(&self, document_id: &str) -> Result<TreeNode, ApiError> {
+        let path = format!("/v1/documents/{}/tree", urlencoding(document_id));
+        let req = self.apply_auth(self.client.get(self.url(&path)));
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+
+    // ── Ingest / Jobs ───────────────────────────────────────────────────
+
+    pub async fn ingest_text(
+        &self,
+        table_name: &str,
+        request: &IngestTextRequest,
+    ) -> Result<JobStatusResponse, ApiError> {
+        let path = format!("/v1/tables/{}/ingest/text", urlencoding(table_name));
+        let req = self
+            .apply_auth(self.client.post(self.url(&path)))
+            .json(request);
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+
+    pub async fn get_job(&self, job_id: &str) -> Result<JobStatusResponse, ApiError> {
+        let path = format!("/v1/jobs/{}", urlencoding(job_id));
+        let req = self.apply_auth(self.client.get(self.url(&path)));
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+
+    // ── Query ───────────────────────────────────────────────────────────
+
+    pub async fn execute_query(&self, query: &str) -> Result<QueryServerResponse, ApiError> {
+        let clean = query.trim().trim_end_matches(';').trim();
+        let body = QueryRequest {
+            query: clean.to_string(),
+        };
+        let req = self
+            .apply_auth(self.client.post(self.url("/v1/query")))
+            .json(&body);
+        let response = req.send().await?;
+        self.parse_json(response).await
+    }
+}
+
+fn urlencoding(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+// ── Response / request types (subset of OpenAPI) ────────────────────────
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HealthResponse {
+    pub status: String,
+    pub version: String,
+    #[serde(default)]
+    pub uptime_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableSummary {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub document_count: u64,
+    #[serde(default)]
+    pub total_nodes: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ListTablesResponse {
+    #[serde(default)]
+    pub tables: Vec<TableSummary>,
+    #[serde(default)]
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableResponse {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub document_count: u64,
+    #[serde(default)]
+    pub total_nodes: u64,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct CreateTableRequest {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableDocumentSummary {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub total_nodes: u64,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableDocumentsResponse {
+    pub table_id: String,
+    #[serde(default)]
+    pub documents: Vec<TableDocumentSummary>,
+    #[serde(default)]
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DocumentDetail {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub root_node_id: Option<String>,
+    #[serde(default)]
+    pub total_nodes: u64,
+    #[serde(default)]
+    pub max_depth: u64,
+    #[serde(default)]
+    pub source_path: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub file_size: Option<u64>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NodeSummary {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub depth: u32,
+    #[serde(default)]
+    pub is_leaf: bool,
+    #[serde(default)]
+    pub children_count: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TreeNode {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub depth: u32,
+    #[serde(default)]
+    pub is_leaf: bool,
+    #[serde(default)]
+    pub children: Vec<TreeNode>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IngestTextRequest {
+    pub title: String,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generate_summaries: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunk_strategy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IngestStats {
+    #[serde(default)]
+    pub chars_extracted: u64,
+    #[serde(default)]
+    pub chunks_created: u64,
+    #[serde(default)]
+    pub nodes_created: u64,
+    #[serde(default)]
+    pub summaries_generated: u64,
+    #[serde(default)]
+    pub total_time_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IngestResponse {
+    pub document_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub total_nodes: u64,
+    #[serde(default)]
+    pub max_depth: u64,
+    #[serde(default)]
+    pub stats: Option<IngestStats>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct JobStatusResponse {
+    pub job_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub progress: Option<String>,
+    #[serde(default)]
+    pub result: Option<IngestResponse>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct QueryRequest {
+    query: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MatchedNodeResponse {
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct QueryDocument {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub table_id: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub total_nodes: Option<u64>,
+    #[serde(default)]
+    pub score: Option<f64>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    #[serde(default)]
+    pub highlights: Option<Vec<String>>,
+    #[serde(default)]
+    pub matched_nodes: Option<Vec<MatchedNodeResponse>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct QueryAggregate {
+    pub name: String,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct QueryServerResponse {
+    #[serde(default)]
+    pub documents: Vec<QueryDocument>,
+    #[serde(default)]
+    pub total_count: u64,
+    #[serde(default)]
+    pub execution_time_ms: u64,
+    #[serde(default)]
+    pub trace_id: Option<String>,
+    #[serde(default)]
+    pub aggregates: Option<Vec<QueryAggregate>>,
+}

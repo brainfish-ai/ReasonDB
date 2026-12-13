@@ -1,12 +1,12 @@
 # ReasonDB Benchmark Suite
 
-Reproducible local benchmarks for core storage, search, ingest, tree traversal, and the live HTTP API. **No paid LLM API keys are required.** Traversal benches use `MockReasoner`; HTTP ingest uses `generate_summaries: false` and `chunk_strategy: markdown_aware`.
+Reproducible local benchmarks for core storage, search, ingest, tree traversal, and the live HTTP API. **No paid LLM API keys are required** for the default suite. Traversal benches use `MockReasoner`; HTTP ingest uses `generate_summaries: false` and `chunk_strategy: markdown_aware`.
 
 ## Quick start
 
 ```bash
 # Build release binaries (override sccache if it is not installed)
-RUSTC_WRAPPER="" cargo build --release -p reasondb-cli -p reasondb-server
+RUSTC_WRAPPER="" cargo build --release -p reasondb-cli -p reasondb-server -p reasondb-bench
 
 # Start a local server with relaxed rate limits for HTTP benches
 REASONDB_HOST=0.0.0.0 \
@@ -32,7 +32,7 @@ Results are written under `benches/results/RESULTS-<timestamp>.md`.
 | Tantivy index bulk + search latency (p50/p95/p99 via Criterion samples) | Criterion (`reasondb-core`) | Deterministic local corpus |
 | Tree / beam traversal throughput | Criterion (`reasondb-core`) | `MockReasoner` (no network LLM) |
 | Markdown-aware chunking + ingest-and-store | Criterion (`reasondb-ingest`) | `IngestPipeline::without_llm()` |
-| Live HTTP endpoint latency / QPS | `scripts/bench_http.py` | Health, tables, docs, tree, RQL `SEARCH`, relations, backup, export |
+| Live HTTP endpoint latency / QPS | `reasondb-bench-http` (Rust) | Health, tables, docs, tree, RQL `SEARCH`, relations, backup, export |
 
 ## Individual commands
 
@@ -44,8 +44,10 @@ RUSTC_WRAPPER="" cargo bench -p reasondb-core --bench core_workloads
 RUSTC_WRAPPER="" cargo bench -p reasondb-ingest --bench ingest_workloads
 
 # HTTP only (server must already be running)
-python3 scripts/bench_http.py --base-url http://127.0.0.1:4444 --iterations 40 \
-  --json-out benches/results/http.json
+RUSTC_WRAPPER="" cargo run --release -p reasondb-bench --bin reasondb-bench-http -- \
+  --base-url http://127.0.0.1:4444 --iterations 40 \
+  --json-out benches/results/http.json \
+  --markdown-out benches/results/http.md
 ```
 
 Criterion also writes HTML reports under `target/criterion/*/report/index.html`.
@@ -71,15 +73,24 @@ Approximate QPS for a search bench:
 \mathrm{QPS} \approx \frac{1}{\mathrm{mean\ latency\ (seconds)}}
 \]
 
-### HTTP script
+### HTTP harness
 
-`bench_http.py` prints a table with `p50_ms`, `p95_ms`, `p99_ms`, `mean_ms`, and `qps` (successful requests / total measured seconds for that endpoint loop). `ok/fail` must be all ok for a clean run.
+`reasondb-bench-http` prints a table with `p50_ms`, `p95_ms`, `p99_ms`, `mean_ms`, and `qps` (successful requests / total measured seconds for that endpoint loop). `ok/fail` must be all ok for a clean run.
 
 Export paths are sandboxed to the server data directory (relative paths like `export.json`). Backup verification requires the checksum fix for multi-document snapshots.
 
 ## Optional live LLM quality benchmark
 
-The insurance tutorial script (`tutorials/data/insurance/benchmark.py`) measures **REASON** quality/latency and **does** require a configured LLM provider. Do not claim those numbers were collected unless `REASONDB_LLM_API_KEY` (or equivalent) was present for the run.
+The insurance RAG harness is also Rust:
+
+```bash
+RUSTC_WRAPPER="" cargo run --release -p reasondb-bench --bin reasondb-bench-insurance -- \
+  --base-url http://127.0.0.1:4444 \
+  --table aia_insurance \
+  --table-id tbl_93301215
+```
+
+This measures **REASON** quality/latency and **does** require a configured LLM provider. Do not claim those numbers were collected unless `REASONDB_LLM_API_KEY` (or equivalent) was present for the run.
 
 ## Makefile helpers
 
