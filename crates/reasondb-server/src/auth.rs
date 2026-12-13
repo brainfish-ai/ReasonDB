@@ -4,11 +4,12 @@
 //! - API key authentication via `Authorization: Bearer <key>` header
 //! - API key authentication via `X-API-Key: <key>` header
 //! - Optional authentication (for public endpoints)
+//! - Path-based permission enforcement when auth is enabled
 
 use async_trait::async_trait;
 use axum::{
     extract::{FromRequestParts, Request, State},
-    http::{header, request::Parts, StatusCode},
+    http::{header, request::Parts, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
@@ -28,7 +29,8 @@ pub struct AuthenticatedKey {
 impl AuthenticatedKey {
     /// Check if the key has a specific permission
     pub fn has_permission(&self, perm: Permission) -> bool {
-        self.key.permissions.has(perm)
+        // Admin is a superuser for route authorization.
+        self.key.permissions.has(Permission::Admin) || self.key.permissions.has(perm)
     }
 
     /// Require a permission, returning error if not present
@@ -160,6 +162,20 @@ struct AuthErrorResponse {
     message: String,
 }
 
+/// Constant-time string comparison to reduce timing leaks on master-key checks.
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// Extract API key from request headers
 pub fn extract_api_key(parts: &Parts) -> Option<String> {
     // Try Authorization: Bearer <key> first
@@ -179,6 +195,63 @@ pub fn extract_api_key(parts: &Parts) -> Option<String> {
     }
 
     None
+}
+
+/// Map a request path + method to the required permission (if any).
+fn required_permission(method: &Method, path: &str) -> Option<Permission> {
+    if path.starts_with("/v1/auth") {
+        return Some(Permission::Admin);
+    }
+    if path.starts_with("/v1/backup")
+        || path.starts_with("/v1/export")
+        || path.starts_with("/v1/import")
+        || path.starts_with("/v1/config")
+        || path.starts_with("/v1/cluster")
+        || path.starts_with("/v1/plugins")
+    {
+        return Some(Permission::Admin);
+    }
+    if path.contains("/ingest") {
+        return Some(Permission::Ingest);
+    }
+    if path.starts_with("/v1/query") || path.starts_with("/v1/search") {
+        return Some(Permission::Query);
+    }
+    if path.starts_with("/v1/relations") {
+        return Some(Permission::Relations);
+    }
+    if path.starts_with("/v1/documents")
+        || path.starts_with("/v1/tables")
+        || path.starts_with("/v1/jobs")
+    {
+        return match *method {
+            Method::GET | Method::HEAD => Some(Permission::Read),
+            _ => Some(Permission::Write),
+        };
+    }
+    None
+}
+
+fn validate_stored_key(
+    state: &AppState<impl reasondb_core::llm::ReasoningEngine>,
+    raw_key: &str,
+) -> Result<ApiKey, AuthError> {
+    match state.api_key_store.find_by_raw_key(raw_key) {
+        Ok(Some(mut key)) => {
+            if !key.is_active {
+                return Err(AuthError::RevokedKey);
+            }
+            if key.is_expired() {
+                return Err(AuthError::ExpiredKey);
+            }
+            key.mark_used();
+            // Best-effort usage tracking; auth should not fail if update races.
+            let _ = state.api_key_store.update(&key);
+            Ok(key)
+        }
+        Ok(None) => Err(AuthError::InvalidKey),
+        Err(e) => Err(AuthError::Internal(e.to_string())),
+    }
 }
 
 /// Axum middleware that enforces API key authentication on all routes when
@@ -229,20 +302,30 @@ pub async fn auth_middleware<
         None => return AuthError::MissingKey.into_response(),
     };
 
-    // Validate against master key
-    if let Some(ref master_key) = state.config.auth.master_key {
-        if raw_key == *master_key {
-            return next.run(request).await;
+    // Validate against master key (constant-time)
+    let is_master = state
+        .config
+        .auth
+        .master_key
+        .as_ref()
+        .is_some_and(|master| constant_time_eq(&raw_key, master));
+
+    let auth_key = if is_master {
+        AuthenticatedKey::master()
+    } else {
+        match validate_stored_key(&state, &raw_key) {
+            Ok(key) => AuthenticatedKey { key },
+            Err(e) => return e.into_response(),
+        }
+    };
+
+    if let Some(required) = required_permission(request.method(), &path) {
+        if let Err(e) = auth_key.require_permission(required) {
+            return e.into_response();
         }
     }
 
-    // Validate against stored API keys
-    match state.api_key_store.authenticate(&raw_key) {
-        Ok(Some(key)) if key.is_active => next.run(request).await,
-        Ok(Some(_)) => AuthError::RevokedKey.into_response(),
-        Ok(None) => AuthError::InvalidKey.into_response(),
-        Err(e) => AuthError::Internal(e.to_string()).into_response(),
-    }
+    next.run(request).await
 }
 
 /// `FromRequestParts` impl so handlers can optionally extract an
@@ -265,21 +348,60 @@ where
         let raw_key = extract_api_key(parts).ok_or(AuthError::MissingKey)?;
 
         if let Some(ref master_key) = state.config.auth.master_key {
-            if raw_key == *master_key {
+            if constant_time_eq(&raw_key, master_key) {
                 return Ok(AuthenticatedKey::master());
             }
         }
 
-        let key = state
-            .api_key_store
-            .authenticate(&raw_key)
-            .map_err(|e| AuthError::Internal(e.to_string()))?
-            .ok_or(AuthError::InvalidKey)?;
-
-        if !key.is_active {
-            return Err(AuthError::RevokedKey);
-        }
-
+        let key = validate_stored_key(state, &raw_key)?;
         Ok(AuthenticatedKey { key })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_time_eq_works() {
+        assert!(constant_time_eq("abc", "abc"));
+        assert!(!constant_time_eq("abc", "abd"));
+        assert!(!constant_time_eq("abc", "ab"));
+    }
+
+    #[test]
+    fn permission_mapping() {
+        assert_eq!(
+            required_permission(&Method::POST, "/v1/auth/keys"),
+            Some(Permission::Admin)
+        );
+        assert_eq!(
+            required_permission(&Method::POST, "/v1/tables/docs/ingest/file"),
+            Some(Permission::Ingest)
+        );
+        assert_eq!(
+            required_permission(&Method::POST, "/v1/query"),
+            Some(Permission::Query)
+        );
+        assert_eq!(
+            required_permission(&Method::GET, "/v1/documents"),
+            Some(Permission::Read)
+        );
+        assert_eq!(
+            required_permission(&Method::DELETE, "/v1/documents/x"),
+            Some(Permission::Write)
+        );
+        assert_eq!(
+            required_permission(&Method::POST, "/v1/export"),
+            Some(Permission::Admin)
+        );
+    }
+
+    #[test]
+    fn admin_implies_all_permissions() {
+        let key = AuthenticatedKey::master();
+        assert!(key.require_permission(Permission::Read).is_ok());
+        assert!(key.require_permission(Permission::Ingest).is_ok());
+        assert!(key.require_permission(Permission::Admin).is_ok());
     }
 }

@@ -178,6 +178,10 @@ async fn ingest_file_inner<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         table_id
     );
 
+    // Sanitize client filename to prevent path traversal when writing the temp file.
+    let filename =
+        crate::path_util::sanitize_upload_filename(&filename).map_err(ApiError::ValidationError)?;
+
     // Write the upload to a persistent temp path. A unique prefix ensures no
     // collisions between concurrent uploads. The worker deletes the file after
     // processing (success or failure).
@@ -540,8 +544,7 @@ async fn ingest_url_inner<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         ));
     }
 
-    url::Url::parse(&request.url)
-        .map_err(|e| ApiError::ValidationError(format!("Invalid URL: {}", e)))?;
+    crate::path_util::is_safe_ingest_url(&request.url).map_err(ApiError::ValidationError)?;
 
     let raw_table_id = request.table_id.clone();
     request.table_id = state

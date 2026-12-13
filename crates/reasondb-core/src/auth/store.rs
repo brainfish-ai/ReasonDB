@@ -79,11 +79,17 @@ impl ApiKeyStore {
         Ok(None)
     }
 
+    /// Look up a raw API key without validity checks.
+    ///
+    /// Callers can distinguish revoked vs expired vs invalid using the returned key.
+    pub fn find_by_raw_key(&self, raw_key: &str) -> Result<Option<ApiKey>, ReasonDBError> {
+        let key_hash = hash_api_key(raw_key);
+        self.find_by_hash(&key_hash)
+    }
+
     /// Authenticate a raw API key and return the key if valid
     pub fn authenticate(&self, raw_key: &str) -> Result<Option<ApiKey>, ReasonDBError> {
-        let key_hash = hash_api_key(raw_key);
-
-        if let Some(key) = self.find_by_hash(&key_hash)? {
+        if let Some(key) = self.find_by_raw_key(raw_key)? {
             if key.is_valid() {
                 return Ok(Some(key));
             }
@@ -269,5 +275,22 @@ mod tests {
 
         let keys = store.list().unwrap();
         assert_eq!(keys.len(), 3);
+    }
+
+    #[test]
+    fn test_find_by_raw_key_distinguishes_expired() {
+        let store = create_test_store();
+        let perms = Permissions::default_user();
+        let (mut key, raw) = ApiKey::generate("Expired".into(), KeyPrefix::Test, perms);
+        key.expires_at = Some(chrono::Utc::now().timestamp_millis() - 1_000);
+        store.insert(&key).unwrap();
+
+        // authenticate() hides expired keys
+        assert!(store.authenticate(&raw).unwrap().is_none());
+
+        // find_by_raw_key() returns them so callers can emit ExpiredKey
+        let found = store.find_by_raw_key(&raw).unwrap().unwrap();
+        assert!(found.is_expired());
+        assert!(!found.is_valid());
     }
 }

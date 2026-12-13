@@ -85,6 +85,33 @@ impl NodeStore {
         }
     }
 
+    /// Fetch many nodes by ID in a single read transaction.
+    ///
+    /// Prefer this over looping `get_node` — each `get_node` opens its own
+    /// transaction and table handle, which dominates cost during tree traversal.
+    /// Missing IDs are skipped (same semantics as `get_children`).
+    pub fn get_nodes_by_ids(&self, ids: &[impl AsRef<str>]) -> Result<Vec<PageNode>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let read_txn = self.db.begin_read().map_err(StorageError::from)?;
+        let table = read_txn
+            .open_table(NODES_TABLE)
+            .map_err(StorageError::from)?;
+
+        let mut nodes = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(value) = table
+                .get(id.as_ref())
+                .map_err(|e| StorageError::TableError(e.to_string()))?
+            {
+                nodes.push(deserialize_node(value.value())?);
+            }
+        }
+        Ok(nodes)
+    }
+
     /// Get a node, returning an error if not found.
     pub fn get_node_required(&self, id: &str) -> Result<PageNode> {
         self.get_node(id)?
@@ -158,25 +185,12 @@ impl NodeStore {
     /// Get all nodes belonging to a document.
     pub fn get_nodes_for_document(&self, doc_id: &str) -> Result<Vec<PageNode>> {
         let node_ids = self.get_node_ids_for_document(doc_id)?;
-        let mut nodes = Vec::with_capacity(node_ids.len());
-
-        for id in node_ids {
-            if let Some(node) = self.get_node(&id)? {
-                nodes.push(node);
-            }
-        }
-        Ok(nodes)
+        self.get_nodes_by_ids(&node_ids)
     }
 
     /// Get child nodes of a given node.
     pub fn get_children(&self, parent: &PageNode) -> Result<Vec<PageNode>> {
-        let mut children = Vec::with_capacity(parent.children_ids.len());
-        for child_id in &parent.children_ids {
-            if let Some(child) = self.get_node(child_id)? {
-                children.push(child);
-            }
-        }
-        Ok(children)
+        self.get_nodes_by_ids(&parent.children_ids)
     }
 
     /// Get the parent node if it exists.
@@ -192,15 +206,13 @@ impl NodeStore {
         match &node.parent_id {
             Some(parent_id) => {
                 let parent = self.get_node_required(parent_id)?;
-                let mut siblings = Vec::new();
-                for child_id in &parent.children_ids {
-                    if child_id != &node.id {
-                        if let Some(sibling) = self.get_node(child_id)? {
-                            siblings.push(sibling);
-                        }
-                    }
-                }
-                Ok(siblings)
+                let sibling_ids: Vec<&str> = parent
+                    .children_ids
+                    .iter()
+                    .filter(|id| *id != &node.id)
+                    .map(|id| id.as_str())
+                    .collect();
+                self.get_nodes_by_ids(&sibling_ids)
             }
             None => Ok(vec![]),
         }

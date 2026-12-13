@@ -42,7 +42,7 @@ regex.workspace = true
 # Authentication / cryptography
 sha2 = "0.10"
 hex = "0.4"
-rand = "0.8"
+rand = "0.9"
 
 # HTTP client
 reqwest.workspace = true
@@ -59,11 +59,14 @@ arc-swap = "1"
 # Clustering
 byteorder.workspace = true
 
+# Faster cache locking under concurrent REASON queries
+parking_lot = "0.12"
+
 # Backup/compression
-flate2 = "1.0"
-md5 = "0.7"
+flate2 = "1.1"
+md5 = "0.8"
 csv = "1.3"
-stop-words = "0.10.0"
+stop-words = "0.10.1"
 rust-stemmers = "1.2.0"
 
 [dev-dependencies]

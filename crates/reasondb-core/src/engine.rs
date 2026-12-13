@@ -3,7 +3,7 @@
 //! This module implements the core search algorithm using LLM-guided
 //! tree traversal with beam search.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -99,6 +99,48 @@ pub struct TraversalStats {
     pub llm_calls: usize,
 }
 
+/// Lock-free counters shared across parallel beam branches.
+///
+/// Avoids taking a tokio Mutex on every node visit / LLM call; only the
+/// results vector still needs a mutex when appending matches.
+#[derive(Debug, Default)]
+struct SharedTraversalStats {
+    nodes_visited: AtomicUsize,
+    nodes_pruned: AtomicUsize,
+    depth_reached: AtomicU8,
+    llm_calls: AtomicUsize,
+    /// Approximate result count for early-exit checks without locking.
+    result_count: AtomicUsize,
+}
+
+impl SharedTraversalStats {
+    fn snapshot(&self) -> TraversalStats {
+        TraversalStats {
+            nodes_visited: self.nodes_visited.load(Ordering::Relaxed),
+            nodes_pruned: self.nodes_pruned.load(Ordering::Relaxed),
+            depth_reached: self.depth_reached.load(Ordering::Relaxed),
+            llm_calls: self.llm_calls.load(Ordering::Relaxed),
+        }
+    }
+
+    fn record_visit(&self, depth: u8) {
+        self.nodes_visited.fetch_add(1, Ordering::Relaxed);
+        // Relaxed max update — approximate under contention is fine for stats.
+        let mut current = self.depth_reached.load(Ordering::Relaxed);
+        while depth > current {
+            match self.depth_reached.compare_exchange_weak(
+                current,
+                depth,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
 // ==================== Keyword helpers ====================
 //
 // Delegate to the shared `query_filter` module which uses the `stop-words`
@@ -157,7 +199,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         info!("Starting search");
 
         let results = Arc::new(Mutex::new(Vec::new()));
-        let stats = Arc::new(Mutex::new(TraversalStats::default()));
+        let stats = Arc::new(SharedTraversalStats::default());
 
         // Get the root node
         let root = match self.store.get_node(root_id)? {
@@ -186,7 +228,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         .await?;
 
         let mut final_results = results.lock().await.clone();
-        let final_stats = stats.lock().await.clone();
+        let final_stats = stats.snapshot();
 
         // Sort by confidence and truncate
         final_results.sort_by(|a, b| {
@@ -255,10 +297,8 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         }
 
         let results = Arc::new(Mutex::new(Vec::new()));
-        let stats = Arc::new(Mutex::new(TraversalStats {
-            nodes_visited: nodes.len(),
-            ..Default::default()
-        }));
+        let stats = Arc::new(SharedTraversalStats::default());
+        stats.nodes_visited.store(nodes.len(), Ordering::Relaxed);
 
         self.batch_verify_nodes(
             query,
@@ -272,7 +312,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         .await?;
 
         let mut final_results = results.lock().await.clone();
-        let final_stats = stats.lock().await.clone();
+        let final_stats = stats.snapshot();
 
         final_results.sort_by(|a, b| {
             b.confidence
@@ -314,7 +354,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         match root {
             Some(node) => {
                 let results = Arc::new(Mutex::new(Vec::new()));
-                let stats = Arc::new(Mutex::new(TraversalStats::default()));
+                let stats = Arc::new(SharedTraversalStats::default());
 
                 self.traverse(
                     query,
@@ -329,7 +369,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
                 .await?;
 
                 let mut final_results = results.lock().await.clone();
-                let final_stats = stats.lock().await.clone();
+                let final_stats = stats.snapshot();
 
                 final_results.sort_by(|a, b| {
                     b.confidence
@@ -359,7 +399,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         path: Vec<String>,
         reasoning_trace: Vec<ReasoningStep>,
         results: Arc<Mutex<Vec<SearchResult>>>,
-        stats: Arc<Mutex<TraversalStats>>,
+        stats: Arc<SharedTraversalStats>,
         depth: u8,
         cancel: Arc<AtomicBool>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
@@ -368,12 +408,8 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            // Update stats
-            {
-                let mut s = stats.lock().await;
-                s.nodes_visited += 1;
-                s.depth_reached = s.depth_reached.max(depth);
-            }
+            // Update stats (lock-free)
+            stats.record_visit(depth);
 
             debug!(
                 "Traversing node: {} (depth: {}, is_leaf: {})",
@@ -536,10 +572,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
             };
 
             // Increment LLM call count
-            {
-                let mut s = stats.lock().await;
-                s.llm_calls += 1;
-            }
+            stats.llm_calls.fetch_add(1, Ordering::Relaxed);
 
             let decisions = self
                 .reasoner
@@ -553,11 +586,9 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
                 .take(effective_beam)
                 .collect();
 
-            // Track pruned nodes
-            {
-                let mut s = stats.lock().await;
-                s.nodes_pruned += children.len() - selected.len();
-            }
+            // Track pruned nodes (saturating to avoid underflow on bad LLM IDs)
+            let pruned = children.len().saturating_sub(selected.len());
+            stats.nodes_pruned.fetch_add(pruned, Ordering::Relaxed);
 
             if selected.is_empty() {
                 debug!("No branches selected, stopping at: {}", node.title);
@@ -579,15 +610,12 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
             }
 
             // Early exit: skip traversal if we already have enough results
-            {
-                let current_results = results.lock().await;
-                if current_results.len() >= self.config.max_results {
-                    debug!(
-                        "Already have {} results, skipping further traversal",
-                        current_results.len()
-                    );
-                    return Ok(());
-                }
+            if stats.result_count.load(Ordering::Relaxed) >= self.config.max_results {
+                debug!(
+                    "Already have >= {} results, skipping further traversal",
+                    self.config.max_results
+                );
+                return Ok(());
             }
 
             // If every selected node is a leaf, batch-verify them all in ONE
@@ -680,18 +708,15 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         path: Vec<String>,
         reasoning_trace: Vec<ReasoningStep>,
         results: Arc<Mutex<Vec<SearchResult>>>,
-        stats: Arc<Mutex<TraversalStats>>,
+        stats: Arc<SharedTraversalStats>,
         cancel: Arc<AtomicBool>,
     ) -> Result<()> {
         // Skip if cancelled or we already have enough results
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
-        {
-            let current_results = results.lock().await;
-            if current_results.len() >= self.config.max_results {
-                return Ok(());
-            }
+        if stats.result_count.load(Ordering::Relaxed) >= self.config.max_results {
+            return Ok(());
         }
 
         let raw_content = node.get_content();
@@ -728,10 +753,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         };
 
         // Increment LLM call count
-        {
-            let mut s = stats.lock().await;
-            s.llm_calls += 1;
-        }
+        stats.llm_calls.fetch_add(1, Ordering::Relaxed);
 
         let verification = self.reasoner.verify_answer(query, content).await?;
 
@@ -754,6 +776,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
             };
 
             results.lock().await.push(result);
+            stats.result_count.fetch_add(1, Ordering::Relaxed);
         }
 
         Ok(())
@@ -772,7 +795,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         path: Vec<String>,
         reasoning_trace: Vec<ReasoningStep>,
         results: Arc<Mutex<Vec<SearchResult>>>,
-        stats: Arc<Mutex<TraversalStats>>,
+        stats: Arc<SharedTraversalStats>,
         cancel: Arc<AtomicBool>,
     ) -> Result<()> {
         if nodes.is_empty() || cancel.load(Ordering::Relaxed) {
@@ -806,10 +829,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
             .collect();
 
         // Single LLM call for the whole batch (sparse-output format).
-        {
-            let mut s = stats.lock().await;
-            s.llm_calls += 1;
-        }
+        stats.llm_calls.fetch_add(1, Ordering::Relaxed);
 
         let verifications = self.reasoner.batch_verify_answers(query, &inputs).await?;
 
@@ -833,6 +853,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
                     cross_ref_sections,
                 };
                 results.lock().await.push(result);
+                stats.result_count.fetch_add(1, Ordering::Relaxed);
             }
         }
 
@@ -845,11 +866,15 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
     /// IDs that no longer exist in the store are silently skipped so that
     /// stale references after a document update don't cause errors.
     fn resolve_cross_refs(&self, node: &PageNode) -> Vec<CrossRefSection> {
-        node.metadata
-            .cross_ref_node_ids
-            .iter()
-            .filter_map(|id| {
-                let ref_node = self.store.get_node(id).ok().flatten()?;
+        let refs = match self
+            .store
+            .get_nodes_by_ids(&node.metadata.cross_ref_node_ids)
+        {
+            Ok(nodes) => nodes,
+            Err(_) => return Vec::new(),
+        };
+        refs.into_iter()
+            .filter_map(|ref_node| {
                 let content = ref_node.get_content().to_string();
                 // Skip nodes whose content is mostly placeholder "N/A" values
                 // (e.g. empty form fields extracted from PDF tables).

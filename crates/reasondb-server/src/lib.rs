@@ -41,7 +41,7 @@
 //! async fn main() {
 //!     let config = ServerConfig::default();
 //!     let db = Arc::new(Database::create(&config.db_path).unwrap());
-//!     let store = NodeStore::open(&config.db_path).unwrap();
+//!     let store = NodeStore::from_db(Arc::clone(&db)).unwrap();
 //!     let text_index = TextIndex::open("./search_index").unwrap();
 //!     let api_key_store = ApiKeyStore::new(db).unwrap();
 //!     let reasoner = Reasoner::new(LLMProvider::openai("sk-..."));
@@ -56,6 +56,7 @@ pub mod error;
 pub mod jobs;
 pub mod metrics;
 pub mod openapi;
+pub mod path_util;
 pub mod ratelimit;
 pub mod replication;
 pub mod routes;
@@ -200,10 +201,11 @@ pub async fn run_server() -> anyhow::Result<()> {
         std::fs::create_dir_all(data_dir)?;
     }
 
-    // Open database
+    // Open a single shared database handle. redb requires one Database per file;
+    // opening twice (NodeStore::open + ApiKeyStore) risks lock contention/corruption.
     info!("Opening database: {}", database);
     let db = Arc::new(Database::create(&database)?);
-    let store = NodeStore::open(&database)?;
+    let store = NodeStore::from_db(Arc::clone(&db))?;
 
     // Open or create text index for BM25 search
     let db_path = std::path::Path::new(&database);
@@ -215,7 +217,7 @@ pub async fn run_server() -> anyhow::Result<()> {
     info!("Opening text index: {}", text_index_path.display());
     let text_index = TextIndex::open(&text_index_path)?;
 
-    // Create API key store (shares database)
+    // Create API key store (shares the same Database Arc)
     let api_key_store = ApiKeyStore::new(db)?;
 
     // Load auth configuration from environment

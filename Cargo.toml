@@ -40,17 +40,18 @@ async-trait = "0.1"
 futures = "0.3"
 
 # Error handling
-thiserror = "1.0"
+thiserror = "2.0"
 anyhow = "1.0"
 
 # Utilities
-uuid = { version = "1.6", features = ["v4", "serde"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-regex = "1.10"
+regex = "1.11"
 
 # Full-text search (BM25)
+# Keep 0.22: 0.24+/0.27 introduce breaking schema/API changes; revisit with a dedicated migration.
 tantivy = "0.22"
 
 # HTTP client (for LLM APIs)
@@ -58,15 +59,16 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 url = "2.5"
 
 # LLM Framework (multi-provider support)
+# Stay on 0.6 stable line — 0.48 is currently RC and a large API break.
 rig-core = "0.6"
 schemars = "0.8"
 
 # AWS Bedrock (optional; enable with reasondb-core "bedrock" feature)
-aws-config = "1.4"
-aws-sdk-bedrockruntime = "1.36"
+aws-config = "1.5"
+aws-sdk-bedrockruntime = "1.80"
 
 # Testing
-tempfile = "3.9"
+tempfile = "3.20"
 
 # Clustering
 byteorder = "1.5"
