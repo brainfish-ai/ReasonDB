@@ -132,3 +132,20 @@ See `benches/results/RESULTS-llm-gateway-20261213T222359Z.md` for the full table
 | openai/gpt-4o | on | 11/12 | 32 | 84,649 | 889 | $0.2205 | 6.33 s | 9.31 s | 70.2% |
 
 Ingest cost (summaries for 1,927 nodes) was $2.98 with gpt-4o and $0.24 with gpt-6-luna. The cascade cut query LLM calls by about 30% on both models, but added latency on this shared CPU-only machine. The cascade cells ran after fixing the reranker so it loads once per process rather than once per query.
+
+#### Results: 2026-12-14 run (12 REASON cases, bge-reranker-v2-m3 INT8, threshold 0.55)
+
+Cascade-on cells re-run with the new default reranker (`BAAI/bge-reranker-v2-m3` INT8, commit 74ab96a). Full tables: `benches/results/RESULTS-llm-gateway-20261213T225506Z.md` (the cascade-off rows in that file are the earlier cells, merged via `PRIOR_CELLS`).
+
+| Model | Reranker | Pass (term match) | LLM calls | Input tok | Output tok | Query cost | p50 | p95 | Escalation |
+|---|---|---|---|---|---|---|---|---|---|
+| openai/gpt-6-luna | bge-reranker-base | 11/12 | 31 | 74,755 | 11,420 | $0.0132 | 9.59 s | 12.56 s | 58.8% |
+| openai/gpt-6-luna | bge-reranker-v2-m3 | 11/12 | 4 | 2,546 | 530 | $0.0005 | 6.77 s | 11.22 s | 0.7% |
+| openai/gpt-4o | bge-reranker-base | 11/12 | 32 | 84,649 | 889 | $0.2205 | 6.33 s | 9.31 s | 70.2% |
+| openai/gpt-4o | bge-reranker-v2-m3 | 10/12 | 5 | 5,365 | 93 | $0.0143 | 6.11 s | 8.09 s | 3.3% |
+
+- Case #5 (multi-condition, hazardous activity claim) still fails on both models (0% term recall). With gpt-4o, case #9 also dropped below the 50% term-match bar (33%).
+- With v2-m3 and the unchanged 0.55 threshold, almost every candidate clears the confidence threshold, so very few nodes escalate to the LLM. That explains the large drop in calls and cost, but it also means the threshold is probably too low for v2-m3's score scale and should be recalibrated before turning the cascade on by default.
+- Ingest was re-run for each cell (the script does not reuse a prior ingest): $0.24 with gpt-6-luna and $2.93 with gpt-4o. This run's new spend was about $3.18; including the two earlier cascade-off cells merged into the summary, the cumulative total was $6.73.
+- Latency is on a shared CPU-only machine, and both models' pass counts are single runs, so differences of one case are within noise.
+
