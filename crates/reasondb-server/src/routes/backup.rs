@@ -18,7 +18,22 @@ use reasondb_core::{
 use reasondb_core::llm::ReasoningEngine;
 
 use crate::error::ApiError;
+use crate::path_util::resolve_under_root;
 use crate::state::AppState;
+use std::path::PathBuf;
+
+/// Resolve a client-supplied filesystem path under the server data directory.
+fn sandbox_path(
+    state: &AppState<impl ReasoningEngine>,
+    user_path: &str,
+) -> Result<PathBuf, ApiError> {
+    let db_path = std::path::Path::new(&state.config.db_path);
+    let root = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    resolve_under_root(root, user_path).map_err(ApiError::BadRequest)
+}
 
 /// Create backup routes
 pub fn routes<R: ReasoningEngine + Clone + Send + Sync + 'static>() -> Router<Arc<AppState<R>>> {
@@ -179,7 +194,10 @@ async fn create_backup<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     Query(params): Query<BackupQueryParams>,
     Json(request): Json<CreateBackupRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let backup_dir = params.backup_dir.unwrap_or_else(|| "backups".to_string());
+    let backup_dir = sandbox_path(
+        &state,
+        &params.backup_dir.unwrap_or_else(|| "backups".to_string()),
+    )?;
 
     let manager = BackupManager::new(&state.store, &backup_dir)
         .map_err(|e| ApiError::Internal(format!("Failed to initialize backup manager: {}", e)))?;
@@ -208,7 +226,10 @@ async fn list_backups<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     State(state): State<Arc<AppState<R>>>,
     Query(params): Query<BackupQueryParams>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let backup_dir = params.backup_dir.unwrap_or_else(|| "backups".to_string());
+    let backup_dir = sandbox_path(
+        &state,
+        &params.backup_dir.unwrap_or_else(|| "backups".to_string()),
+    )?;
 
     let manager = BackupManager::new(&state.store, &backup_dir)
         .map_err(|e| ApiError::Internal(format!("Failed to initialize backup manager: {}", e)))?;
@@ -227,7 +248,10 @@ async fn get_backup<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     Path(id): Path<String>,
     Query(params): Query<BackupQueryParams>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let backup_dir = params.backup_dir.unwrap_or_else(|| "backups".to_string());
+    let backup_dir = sandbox_path(
+        &state,
+        &params.backup_dir.unwrap_or_else(|| "backups".to_string()),
+    )?;
 
     let manager = BackupManager::new(&state.store, &backup_dir)
         .map_err(|e| ApiError::Internal(format!("Failed to initialize backup manager: {}", e)))?;
@@ -245,7 +269,10 @@ async fn delete_backup<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     Path(id): Path<String>,
     Query(params): Query<BackupQueryParams>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let backup_dir = params.backup_dir.unwrap_or_else(|| "backups".to_string());
+    let backup_dir = sandbox_path(
+        &state,
+        &params.backup_dir.unwrap_or_else(|| "backups".to_string()),
+    )?;
 
     let manager = BackupManager::new(&state.store, &backup_dir)
         .map_err(|e| ApiError::Internal(format!("Failed to initialize backup manager: {}", e)))?;
@@ -262,7 +289,10 @@ async fn verify_backup<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     Path(id): Path<String>,
     Query(params): Query<BackupQueryParams>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let backup_dir = params.backup_dir.unwrap_or_else(|| "backups".to_string());
+    let backup_dir = sandbox_path(
+        &state,
+        &params.backup_dir.unwrap_or_else(|| "backups".to_string()),
+    )?;
 
     let manager = BackupManager::new(&state.store, &backup_dir)
         .map_err(|e| ApiError::Internal(format!("Failed to initialize backup manager: {}", e)))?;
@@ -280,7 +310,11 @@ async fn restore_backup<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     Query(params): Query<BackupQueryParams>,
     Json(request): Json<RestoreRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let backup_dir = params.backup_dir.unwrap_or_else(|| "backups".to_string());
+    let backup_dir = sandbox_path(
+        &state,
+        &params.backup_dir.unwrap_or_else(|| "backups".to_string()),
+    )?;
+    let target_path = sandbox_path(&state, &request.target_path)?;
 
     let manager = BackupManager::new(&state.store, &backup_dir)
         .map_err(|e| ApiError::Internal(format!("Failed to initialize backup manager: {}", e)))?;
@@ -291,13 +325,13 @@ async fn restore_backup<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     };
 
     manager
-        .restore(&id, &request.target_path, options)
+        .restore(&id, &target_path, options)
         .map_err(|e| ApiError::Internal(format!("Failed to restore backup: {}", e)))?;
 
     Ok(Json(serde_json::json!({
         "status": "restored",
         "backup_id": id,
-        "target_path": request.target_path
+        "target_path": target_path
     })))
 }
 
@@ -306,7 +340,10 @@ async fn prune_backups<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     Query(params): Query<BackupQueryParams>,
     Json(request): Json<PruneRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let backup_dir = params.backup_dir.unwrap_or_else(|| "backups".to_string());
+    let backup_dir = sandbox_path(
+        &state,
+        &params.backup_dir.unwrap_or_else(|| "backups".to_string()),
+    )?;
 
     let manager = BackupManager::new(&state.store, &backup_dir)
         .map_err(|e| ApiError::Internal(format!("Failed to initialize backup manager: {}", e)))?;
@@ -334,6 +371,8 @@ async fn export_data<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         _ => return Err(ApiError::BadRequest("Invalid format".to_string())),
     };
 
+    let output_path = sandbox_path(&state, &request.output_path)?;
+
     let options = ExportOptions {
         format,
         scope: if request.table_id.is_some() {
@@ -346,11 +385,11 @@ async fn export_data<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         pretty: true,
     };
 
-    let metadata = Exporter::export(&state.store, &request.output_path, options)
+    let metadata = Exporter::export(&state.store, &output_path, options)
         .map_err(|e| ApiError::Internal(format!("Failed to export: {}", e)))?;
 
     Ok(Json(ExportResponse {
-        output_path: request.output_path,
+        output_path: output_path.display().to_string(),
         format: metadata.format,
         table_count: metadata.table_count,
         document_count: metadata.document_count,
@@ -378,6 +417,8 @@ async fn import_data<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         ));
     }
 
+    let input_path = sandbox_path(&state, &request.input_path)?;
+
     let options = ImportOptions {
         format,
         skip_existing: !request.update_existing,
@@ -385,7 +426,7 @@ async fn import_data<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         target_table_id: request.target_table_id,
     };
 
-    let result = Importer::import(&state.store, &request.input_path, options)
+    let result = Importer::import(&state.store, &input_path, options)
         .map_err(|e| ApiError::Internal(format!("Failed to import: {}", e)))?;
 
     Ok(Json(ImportResponse {

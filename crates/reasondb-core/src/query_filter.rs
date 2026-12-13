@@ -42,7 +42,7 @@ pub fn has_any_term(text: &str, terms: &[String]) -> bool {
 }
 
 fn get_stop_words() -> HashSet<&'static str> {
-    stop_words::get(stop_words::LANGUAGE::English)
+    stop_words::get(stop_words::Language::English)
         .iter()
         .copied()
         .collect()

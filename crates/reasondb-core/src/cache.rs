@@ -4,13 +4,15 @@
 //! without hitting disk storage.
 
 use crate::engine::{CrossRefSection, ReasoningStep};
-use std::collections::HashMap;
-use std::sync::RwLock;
+use parking_lot::RwLock;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 /// A simple LRU cache with TTL support
 pub struct Cache<V: Clone> {
     data: RwLock<HashMap<String, CacheEntry<V>>>,
+    /// Insertion/access order for O(1) amortized eviction without full scans.
+    order: RwLock<VecDeque<String>>,
     max_size: usize,
     ttl: Duration,
 }
@@ -26,6 +28,7 @@ impl<V: Clone> Cache<V> {
     pub fn new(max_size: usize, ttl_secs: u64) -> Self {
         Self {
             data: RwLock::new(HashMap::new()),
+            order: RwLock::new(VecDeque::new()),
             max_size,
             ttl: Duration::from_secs(ttl_secs),
         }
@@ -33,18 +36,28 @@ impl<V: Clone> Cache<V> {
 
     /// Get a value from the cache
     pub fn get(&self, key: &str) -> Option<V> {
-        let mut data = self.data.write().ok()?;
+        let mut data = self.data.write();
 
         if let Some(entry) = data.get_mut(key) {
             // Check TTL
             if entry.last_access.elapsed() > self.ttl {
                 data.remove(key);
+                self.order.write().retain(|k| k != key);
                 return None;
             }
 
             entry.last_access = Instant::now();
             entry.access_count += 1;
-            return Some(entry.value.clone());
+            let value = entry.value.clone();
+            drop(data);
+
+            // Move key to the back (most recently used)
+            let mut order = self.order.write();
+            if let Some(pos) = order.iter().position(|k| k == key) {
+                order.remove(pos);
+            }
+            order.push_back(key.to_string());
+            return Some(value);
         }
 
         None
@@ -52,62 +65,55 @@ impl<V: Clone> Cache<V> {
 
     /// Insert a value into the cache
     pub fn insert(&self, key: String, value: V) {
-        let mut data = match self.data.write() {
-            Ok(d) => d,
-            Err(_) => return,
-        };
+        let mut data = self.data.write();
+        let mut order = self.order.write();
 
-        // Evict if at capacity
-        if data.len() >= self.max_size {
-            self.evict_lru(&mut data);
+        // Evict if at capacity and this is a new key
+        if !data.contains_key(&key) && data.len() >= self.max_size {
+            while data.len() >= self.max_size {
+                if let Some(oldest) = order.pop_front() {
+                    data.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+
+        if data.contains_key(&key) {
+            if let Some(pos) = order.iter().position(|k| k == &key) {
+                order.remove(pos);
+            }
         }
 
         data.insert(
-            key,
+            key.clone(),
             CacheEntry {
                 value,
                 last_access: Instant::now(),
                 access_count: 1,
             },
         );
+        order.push_back(key);
     }
 
     /// Remove a value from the cache
     pub fn remove(&self, key: &str) {
-        if let Ok(mut data) = self.data.write() {
-            data.remove(key);
-        }
+        self.data.write().remove(key);
+        self.order.write().retain(|k| k != key);
     }
 
     /// Clear the entire cache
     pub fn clear(&self) {
-        if let Ok(mut data) = self.data.write() {
-            data.clear();
-        }
+        self.data.write().clear();
+        self.order.write().clear();
     }
 
     /// Get cache statistics
     pub fn stats(&self) -> CacheStats {
-        let data = match self.data.read() {
-            Ok(d) => d,
-            Err(_) => return CacheStats::default(),
-        };
-
+        let data = self.data.read();
         CacheStats {
             size: data.len(),
             max_size: self.max_size,
-        }
-    }
-
-    /// Evict least recently used entries
-    fn evict_lru(&self, data: &mut HashMap<String, CacheEntry<V>>) {
-        // Find and remove the entry with oldest last_access
-        if let Some(oldest_key) = data
-            .iter()
-            .min_by_key(|(_, entry)| entry.last_access)
-            .map(|(k, _)| k.clone())
-        {
-            data.remove(&oldest_key);
         }
     }
 }

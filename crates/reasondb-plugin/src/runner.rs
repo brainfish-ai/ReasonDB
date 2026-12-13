@@ -101,6 +101,7 @@ impl PluginRunner {
         // if the plugin writes more than the OS pipe buffer (~64 KB) to stdout,
         // the child blocks waiting for the parent to read, while the parent blocks
         // waiting for the child to exit — neither side makes progress.
+        let child_id = child.id();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             tx.send(child.wait_with_output()).ok();
@@ -115,8 +116,10 @@ impl PluginRunner {
                 )));
             }
             Err(_elapsed) => {
-                // Child was moved into the thread; the process will be cleaned up
-                // when the thread eventually unblocks or the container restarts.
+                // Kill the orphaned child so timed-out plugins cannot accumulate.
+                kill_process(child_id);
+                // Give the waiter a moment to observe the exit and avoid leaking the thread forever.
+                let _ = rx.recv_timeout(Duration::from_secs(2));
                 return Err(PluginError::Timeout(manifest.runner.timeout_secs));
             }
         };
@@ -172,6 +175,31 @@ impl PluginRunner {
         }
 
         Ok(response)
+    }
+}
+
+/// Best-effort kill of a child process by PID after a plugin timeout.
+fn kill_process(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        warn!("Unable to kill timed-out plugin process on this platform");
     }
 }
 

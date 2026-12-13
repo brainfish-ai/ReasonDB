@@ -35,9 +35,9 @@ use std::path::Path;
 use std::sync::RwLock;
 
 use tantivy::collector::TopDocs;
-use tantivy::query::QueryParser;
+use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, TermQuery};
 use tantivy::schema::*;
-use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument};
+use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
 
 use crate::error::{ReasonError, Result};
 
@@ -318,6 +318,16 @@ impl TextIndex {
             .commit()
             .map_err(|e| ReasonError::Internal(format!("Failed to commit: {}", e)))?;
 
+        // Drop the writer lock before reloading so searches are not blocked.
+        drop(writer);
+
+        // Explicit reload keeps search consistent immediately after commit
+        // (especially for in-RAM indexes used in tests). Avoids reloading on
+        // every search(), which was a hot-path cost under high QPS.
+        self.reader
+            .reload()
+            .map_err(|e| ReasonError::Internal(format!("Failed to reload reader: {}", e)))?;
+
         Ok(())
     }
 
@@ -351,11 +361,7 @@ impl TextIndex {
         limit: usize,
         table_id: Option<&str>,
     ) -> Result<Vec<TextSearchResult>> {
-        // Reload reader to see latest commits
-        self.reader
-            .reload()
-            .map_err(|e| ReasonError::Internal(format!("Failed to reload reader: {}", e)))?;
-
+        // Reader is reloaded after commit(); OnCommitWithDelay is a backup.
         let searcher = self.reader.searcher();
 
         // Build query - search across title and content with boosting
@@ -365,20 +371,25 @@ impl TextIndex {
         );
         query_parser.set_field_boost(self.title_field, 3.0);
 
-        // If table_id is specified, add it to the query
-        let query_string = if let Some(tid) = table_id {
-            format!("({}) AND table_id:{}", query, tid)
-        } else {
-            query.to_string()
-        };
-
-        let parsed_query = query_parser
-            .parse_query(&query_string)
+        // Parse user text alone — never interpolate into query syntax (injection risk).
+        let user_query = query_parser
+            .parse_query(query)
             .map_err(|e| ReasonError::Internal(format!("Failed to parse query: {}", e)))?;
+
+        let parsed_query: Box<dyn Query> = if let Some(tid) = table_id {
+            let table_term = Term::from_field_text(self.table_id_field, tid);
+            let table_filter = TermQuery::new(table_term, IndexRecordOption::Basic);
+            Box::new(BooleanQuery::new(vec![
+                (Occur::Must, user_query),
+                (Occur::Must, Box::new(table_filter)),
+            ]))
+        } else {
+            user_query
+        };
 
         // Execute search
         let top_docs = searcher
-            .search(&parsed_query, &TopDocs::with_limit(limit))
+            .search(&*parsed_query, &TopDocs::with_limit(limit))
             .map_err(|e| ReasonError::Internal(format!("Search failed: {}", e)))?;
 
         // Convert results
@@ -548,6 +559,38 @@ mod tests {
         // Verify it's gone
         let results = index.search("test", 10, None).unwrap();
         assert_eq!(results.len(), 0);
+    }
+
+    /// Micro-benchmark for search QPS after moving reload into commit().
+    /// Run: `cargo test -p reasondb-core --release bench_text_index_search -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_text_index_search() {
+        let index = TextIndex::in_memory().unwrap();
+        for i in 0..300 {
+            index
+                .index_node(
+                    &format!("d{i}"),
+                    &format!("n{i}"),
+                    "t1",
+                    &format!("Title {i} contract"),
+                    &format!("content about contracts and penalties number {i}"),
+                    &[],
+                )
+                .unwrap();
+        }
+        index.commit().unwrap();
+
+        let iterations = 2_000usize;
+        let start = std::time::Instant::now();
+        for _ in 0..iterations {
+            let _ = index.search("penalties contracts", 10, Some("t1")).unwrap();
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "text_index_search iters={iterations} total_ms={ms:.2} avg_us={:.1}",
+            (ms * 1000.0) / iterations as f64
+        );
     }
 
     #[test]

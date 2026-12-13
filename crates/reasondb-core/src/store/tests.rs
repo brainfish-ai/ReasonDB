@@ -524,3 +524,89 @@ fn test_move_document_to_table() {
     let updated_doc = store.get_document(&doc.id).unwrap().unwrap();
     assert_eq!(updated_doc.table_id, table2.id);
 }
+
+#[test]
+fn test_get_nodes_by_ids_and_children_batch() {
+    let (store, _dir) = create_test_store();
+    let table = Table::new("Batch Table".to_string());
+    store.insert_table(&table).unwrap();
+    let doc = Document::new("Batch Doc".to_string(), &table.id);
+    store.insert_document(&doc).unwrap();
+
+    let mut root = PageNode::new_root(doc.id.clone(), "Root".to_string());
+    let mut child_a = PageNode::new(doc.id.clone(), "A".to_string(), None, 1);
+    let mut child_b = PageNode::new(doc.id.clone(), "B".to_string(), None, 1);
+    child_a.set_parent(root.id.clone());
+    child_b.set_parent(root.id.clone());
+    root.add_child(child_a.id.clone());
+    root.add_child(child_b.id.clone());
+
+    store
+        .insert_nodes(&[root.clone(), child_a.clone(), child_b.clone()])
+        .unwrap();
+
+    let fetched = store
+        .get_nodes_by_ids(&[child_a.id.as_str(), child_b.id.as_str(), "missing"])
+        .unwrap();
+    assert_eq!(fetched.len(), 2);
+
+    let children = store.get_children(&root).unwrap();
+    assert_eq!(children.len(), 2);
+    let titles: Vec<_> = children.iter().map(|n| n.title.as_str()).collect();
+    assert!(titles.contains(&"A"));
+    assert!(titles.contains(&"B"));
+}
+
+/// Micro-benchmark: batched child fetch vs naive per-id get_node.
+/// Run: `cargo test -p reasondb-core --release bench_get_children_hotpath -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_get_children_hotpath() {
+    let (store, _dir) = create_test_store();
+    let table = Table::new("Bench".to_string());
+    store.insert_table(&table).unwrap();
+    let doc = Document::new("Bench Doc".to_string(), &table.id);
+    store.insert_document(&doc).unwrap();
+
+    let width = 200usize;
+    let mut root = PageNode::new_root(doc.id.clone(), "Root".to_string());
+    let mut children = Vec::with_capacity(width);
+    for i in 0..width {
+        let mut child = PageNode::new(doc.id.clone(), format!("C{i}"), None, 1);
+        child.set_parent(root.id.clone());
+        root.add_child(child.id.clone());
+        children.push(child);
+    }
+    let mut all = vec![root.clone()];
+    all.extend(children);
+    store.insert_nodes(&all).unwrap();
+
+    let iterations = 500usize;
+
+    let start = std::time::Instant::now();
+    for _ in 0..iterations {
+        let _ = store.get_children(&root).unwrap();
+    }
+    let batched_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    let start = std::time::Instant::now();
+    for _ in 0..iterations {
+        let mut naive = Vec::with_capacity(width);
+        for id in &root.children_ids {
+            if let Some(n) = store.get_node(id).unwrap() {
+                naive.push(n);
+            }
+        }
+        assert_eq!(naive.len(), width);
+    }
+    let naive_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    println!(
+        "get_children batch={batched_ms:.2}ms naive_loop={naive_ms:.2}ms speedup={:.2}x (width={width}, iters={iterations})",
+        naive_ms / batched_ms
+    );
+    assert!(
+        batched_ms < naive_ms,
+        "batched get_children should be faster than naive per-id gets"
+    );
+}
