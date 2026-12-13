@@ -44,45 +44,45 @@ fn v1_routes<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         // Tables
         .route("/tables", post(tables::create_table::<R>))
         .route("/tables", get(tables::list_tables::<R>))
-        .route("/tables/:id", get(tables::get_table::<R>))
-        .route("/tables/:id", patch(tables::update_table::<R>))
-        .route("/tables/:id", delete(tables::delete_table::<R>))
+        .route("/tables/{id}", get(tables::get_table::<R>))
+        .route("/tables/{id}", patch(tables::update_table::<R>))
+        .route("/tables/{id}", delete(tables::delete_table::<R>))
         .route(
-            "/tables/:id/documents",
+            "/tables/{id}/documents",
             get(tables::get_table_documents::<R>),
         )
         .route(
-            "/tables/:id/schema/metadata",
+            "/tables/{id}/schema/metadata",
             get(tables::get_table_metadata_schema::<R>),
         )
         .route(
-            "/tables/:id/values/:column",
+            "/tables/{id}/values/{column}",
             get(tables::get_column_values::<R>),
         )
         // Ingestion (table name in URL path)
         .route(
-            "/tables/:table_name/ingest/file",
+            "/tables/{table_name}/ingest/file",
             post(ingest::ingest_file_for_table::<R>),
         )
         .route(
-            "/tables/:table_name/ingest/text",
+            "/tables/{table_name}/ingest/text",
             post(ingest::ingest_text_for_table::<R>),
         )
         .route(
-            "/tables/:table_name/ingest/batch",
+            "/tables/{table_name}/ingest/batch",
             post(ingest::ingest_batch_for_table::<R>),
         )
         .route(
-            "/tables/:table_name/ingest/url",
+            "/tables/{table_name}/ingest/url",
             post(ingest::ingest_url_for_table::<R>),
         )
         .route(
-            "/tables/:table_name/ingest/chunks",
+            "/tables/{table_name}/ingest/chunks",
             post(ingest::ingest_chunks_for_table::<R>),
         )
         // Jobs
         .route("/jobs", get(jobs::list_jobs::<R>))
-        .route("/jobs/:id", get(jobs::get_job::<R>))
+        .route("/jobs/{id}", get(jobs::get_job::<R>))
         // Search
         .route("/search", post(search::search::<R>))
         // RQL Query
@@ -90,8 +90,8 @@ fn v1_routes<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         .route("/query/stream", post(query::execute_query_stream::<R>))
         .route("/query/validate", post(query::validate_query::<R>))
         // Query Traces
-        .route("/tables/:id/traces", get(query::list_traces::<R>))
-        .route("/tables/:id/traces/:trace_id", get(query::get_trace::<R>))
+        .route("/tables/{id}/traces", get(query::list_traces::<R>))
+        .route("/tables/{id}/traces/{trace_id}", get(query::get_trace::<R>))
         // Documents
         .route("/documents", get(documents::list_documents::<R>))
         .route(
@@ -102,60 +102,60 @@ fn v1_routes<R: ReasoningEngine + Clone + Send + Sync + 'static>(
             "/documents/resync",
             post(documents::resync_all_documents::<R>),
         )
-        .route("/documents/:id", get(documents::get_document::<R>))
-        .route("/documents/:id", patch(documents::update_document::<R>))
-        .route("/documents/:id", delete(documents::delete_document::<R>))
+        .route("/documents/{id}", get(documents::get_document::<R>))
+        .route("/documents/{id}", patch(documents::update_document::<R>))
+        .route("/documents/{id}", delete(documents::delete_document::<R>))
         .route(
-            "/documents/:id/nodes",
+            "/documents/{id}/nodes",
             get(documents::get_document_nodes::<R>),
         )
         .route(
-            "/documents/:id/nodes/:node_id",
+            "/documents/{id}/nodes/{node_id}",
             patch(documents::update_node::<R>),
         )
         .route(
-            "/documents/:id/tree",
+            "/documents/{id}/tree",
             get(documents::get_document_tree::<R>),
         )
         .route(
-            "/documents/:id/migrate",
+            "/documents/{id}/migrate",
             post(documents::migrate_document::<R>),
         )
         .route(
-            "/documents/:id/resync",
+            "/documents/{id}/resync",
             post(documents::resync_document::<R>),
         )
         // Document Relations
         .route(
-            "/documents/:id/relations",
+            "/documents/{id}/relations",
             get(relations::get_document_relations::<R>),
         )
         .route(
-            "/documents/:id/related",
+            "/documents/{id}/related",
             get(relations::get_related_documents::<R>),
         )
         .route(
-            "/documents/:id/related-to/:other_id",
+            "/documents/{id}/related-to/{other_id}",
             get(relations::check_documents_related::<R>),
         )
         // Relations
         .route("/relations", post(relations::create_relation::<R>))
-        .route("/relations/:id", get(relations::get_relation::<R>))
-        .route("/relations/:id", delete(relations::delete_relation::<R>))
+        .route("/relations/{id}", get(relations::get_relation::<R>))
+        .route("/relations/{id}", delete(relations::delete_relation::<R>))
         // Authentication & API Keys
         .route("/auth/keys", post(auth::create_key::<R>))
         .route("/auth/keys", get(auth::list_keys::<R>))
-        .route("/auth/keys/:id", get(auth::get_key::<R>))
-        .route("/auth/keys/:id", delete(auth::revoke_key::<R>))
-        .route("/auth/keys/:id/rotate", post(auth::rotate_key::<R>))
+        .route("/auth/keys/{id}", get(auth::get_key::<R>))
+        .route("/auth/keys/{id}", delete(auth::revoke_key::<R>))
+        .route("/auth/keys/{id}/rotate", post(auth::rotate_key::<R>))
         // Cluster
         .nest("/cluster", cluster::cluster_routes::<R>())
         // Backup & Recovery
         .nest("", backup::routes::<R>())
         // Plugins
         .route("/plugins", get(plugins::list_plugins::<R>))
-        .route("/plugins/:name", get(plugins::get_plugin::<R>))
-        .route("/plugins/:name/test", post(plugins::test_plugin::<R>))
+        .route("/plugins/{name}", get(plugins::get_plugin::<R>))
+        .route("/plugins/{name}/test", post(plugins::test_plugin::<R>))
         // State
         .with_state(state)
 }

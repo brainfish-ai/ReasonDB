@@ -860,7 +860,7 @@ pub async fn migrate_all_documents<R: ReasoningEngine + Send + Sync + 'static>(
 pub struct ResyncResult {
     /// Original document ID (before deletion)
     pub document_id: String,
-    /// Job ID for the re-ingestion (poll /v1/jobs/:id for progress)
+    /// Job ID for the re-ingestion (poll /v1/jobs/{id} for progress)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     /// Error message if this document could not be resynced

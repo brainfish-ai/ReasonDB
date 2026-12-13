@@ -1,7 +1,7 @@
 //! Durable background ingestion job queue
 //!
 //! Jobs are persisted to redb so they survive server restarts.
-//! Clients poll `/v1/jobs/:id` for status updates.
+//! Clients poll `/v1/jobs/{id}` for status updates.
 
 use crate::routes::ingest::{
     IngestChunksRequest, IngestResponse, IngestTextRequest, IngestUrlRequest,

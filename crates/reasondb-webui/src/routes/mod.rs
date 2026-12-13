@@ -17,11 +17,11 @@ pub fn router() -> Router<AppState> {
         .route("/", get(home))
         .route("/connect", get(connect_get).post(connect_post))
         .route("/tables", get(tables_get).post(tables_post))
-        .route("/tables/:table_id", get(table_detail))
-        .route("/documents/:document_id", get(document_detail))
+        .route("/tables/{table_id}", get(table_detail))
+        .route("/documents/{document_id}", get(document_detail))
         .route("/ingest", get(ingest_get).post(ingest_post))
         .route("/query", get(query_get).post(query_post))
-        .route("/static/:file", get(static_file))
+        .route("/static/{file}", get(static_file))
         .route("/favicon.ico", get(favicon))
 }
 

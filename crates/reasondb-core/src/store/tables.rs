@@ -8,7 +8,7 @@
 //! Table names must be unique. The uniqueness is enforced via a slug index
 //! that normalizes names (lowercase, underscores for special chars).
 
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 
 use super::{NodeStore, IDX_TABLE_SLUG, TABLES_TABLE};
 use crate::error::{ReasonError, Result, StorageError};
@@ -77,12 +77,13 @@ impl NodeStore {
             .open_table(TABLES_TABLE)
             .map_err(StorageError::from)?;
 
-        match table
+        let owned = table
             .get(id)
             .map_err(|e| StorageError::TableError(e.to_string()))?
-        {
-            Some(value) => {
-                let t: Table = serde_json::from_slice(value.value())
+            .map(|value| value.value().to_vec());
+        match owned {
+            Some(bytes) => {
+                let t: Table = serde_json::from_slice(&bytes)
                     .map_err(|e| ReasonError::Serialization(e.to_string()))?;
                 Ok(Some(t))
             }
@@ -121,14 +122,12 @@ impl NodeStore {
             .open_table(IDX_TABLE_SLUG)
             .map_err(StorageError::from)?;
 
-        match slug_idx
+        let table_id = slug_idx
             .get(slug)
             .map_err(|e| StorageError::TableError(e.to_string()))?
-        {
-            Some(table_id) => {
-                let id = table_id.value();
-                self.get_table(id)
-            }
+            .map(|table_id| table_id.value().to_string());
+        match table_id {
+            Some(id) => self.get_table(&id),
             None => Ok(None),
         }
     }

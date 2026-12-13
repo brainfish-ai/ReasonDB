@@ -121,10 +121,20 @@ impl TextIndex {
 
         let schema = schema_builder.build();
 
-        // Open or create index
+        // Open or create index. Tantivy 0.27 can read indexes created with 0.22+
+        // (format version ≥ 4). If open fails (corrupt / unsupported format),
+        // surface a clear re-index hint — delete `{db}_search_index/` and call
+        // the documents resync API, or re-ingest.
         let index = if path.join("meta.json").exists() {
-            Index::open_in_dir(path)
-                .map_err(|e| ReasonError::Internal(format!("Failed to open text index: {}", e)))?
+            Index::open_in_dir(path).map_err(|e| {
+                ReasonError::Internal(format!(
+                    "Failed to open text index at {}: {e}. \
+                     If this index was created by an unsupported older Tantivy \
+                     format, delete the directory and rebuild via \
+                     POST /v1/documents/resync (or re-ingest).",
+                    path.display()
+                ))
+            })?
         } else {
             Index::create_in_dir(path, schema.clone())
                 .map_err(|e| ReasonError::Internal(format!("Failed to create text index: {}", e)))?
@@ -389,7 +399,7 @@ impl TextIndex {
 
         // Execute search
         let top_docs = searcher
-            .search(&*parsed_query, &TopDocs::with_limit(limit))
+            .search(&*parsed_query, &TopDocs::with_limit(limit).order_by_score())
             .map_err(|e| ReasonError::Internal(format!("Search failed: {}", e)))?;
 
         // Convert results

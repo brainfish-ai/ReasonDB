@@ -2,7 +2,10 @@
 //!
 //! This module provides CRUD operations for document relationships.
 
-use redb::{MultimapTableDefinition, ReadableTable, TableDefinition};
+use redb::{
+    MultimapTableDefinition, ReadableDatabase, ReadableMultimapTable, ReadableTable,
+    TableDefinition,
+};
 
 use crate::error::{ReasonError, Result, StorageError};
 use crate::model::{DocumentRelation, RelationType};
@@ -124,12 +127,17 @@ impl NodeStore {
         let txn = self.db.begin_read().map_err(StorageError::from)?;
         let relations = txn.open_table(RELATIONS).map_err(StorageError::from)?;
 
-        if let Some(data) = relations.get(relation_id).map_err(StorageError::from)? {
-            let relation: DocumentRelation = bincode::deserialize(data.value())
-                .map_err(|e| StorageError::Deserialization(e.to_string()))?;
-            Ok(Some(relation))
-        } else {
-            Ok(None)
+        let owned = relations
+            .get(relation_id)
+            .map_err(StorageError::from)?
+            .map(|data| data.value().to_vec());
+        match owned {
+            Some(bytes) => {
+                let relation: DocumentRelation = bincode::deserialize(&bytes)
+                    .map_err(|e| StorageError::Deserialization(e.to_string()))?;
+                Ok(Some(relation))
+            }
+            None => Ok(None),
         }
     }
 
@@ -143,13 +151,24 @@ impl NodeStore {
             .open_multimap_table(IDX_FROM_DOC)
             .map_err(StorageError::from)?;
 
-        let mut result = Vec::new();
-        let iter = idx_from.get(document_id).map_err(StorageError::from)?;
+        let rel_ids: Vec<String> = {
+            let iter = idx_from.get(document_id).map_err(StorageError::from)?;
+            let mut ids = Vec::new();
+            for rel_id_result in iter {
+                let rel_id = rel_id_result.map_err(StorageError::from)?;
+                ids.push(rel_id.value().to_string());
+            }
+            ids
+        };
 
-        for rel_id_result in iter {
-            let rel_id = rel_id_result.map_err(StorageError::from)?;
-            if let Some(data) = relations.get(rel_id.value()).map_err(StorageError::from)? {
-                let relation: DocumentRelation = bincode::deserialize(data.value())
+        let mut result = Vec::new();
+        for rel_id in rel_ids {
+            if let Some(data) = relations
+                .get(rel_id.as_str())
+                .map_err(StorageError::from)?
+                .map(|d| d.value().to_vec())
+            {
+                let relation: DocumentRelation = bincode::deserialize(&data)
                     .map_err(|e| StorageError::Deserialization(e.to_string()))?;
                 result.push(relation);
             }
@@ -168,13 +187,24 @@ impl NodeStore {
             .open_multimap_table(IDX_TO_DOC)
             .map_err(StorageError::from)?;
 
-        let mut result = Vec::new();
-        let iter = idx_to.get(document_id).map_err(StorageError::from)?;
+        let rel_ids: Vec<String> = {
+            let iter = idx_to.get(document_id).map_err(StorageError::from)?;
+            let mut ids = Vec::new();
+            for rel_id_result in iter {
+                let rel_id = rel_id_result.map_err(StorageError::from)?;
+                ids.push(rel_id.value().to_string());
+            }
+            ids
+        };
 
-        for rel_id_result in iter {
-            let rel_id = rel_id_result.map_err(StorageError::from)?;
-            if let Some(data) = relations.get(rel_id.value()).map_err(StorageError::from)? {
-                let relation: DocumentRelation = bincode::deserialize(data.value())
+        let mut result = Vec::new();
+        for rel_id in rel_ids {
+            if let Some(data) = relations
+                .get(rel_id.as_str())
+                .map_err(StorageError::from)?
+                .map(|d| d.value().to_vec())
+            {
+                let relation: DocumentRelation = bincode::deserialize(&data)
                     .map_err(|e| StorageError::Deserialization(e.to_string()))?;
                 result.push(relation);
             }

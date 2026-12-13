@@ -1,6 +1,6 @@
 //! Query trace storage operations
 
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 
 use super::{NodeStore, TRACES_TABLE};
 use crate::error::{Result, StorageError};
@@ -75,7 +75,7 @@ impl NodeStore {
             }
         }
 
-        summaries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        summaries.sort_by_key(|b| std::cmp::Reverse(b.created_at));
         summaries.truncate(limit);
         Ok(summaries)
     }

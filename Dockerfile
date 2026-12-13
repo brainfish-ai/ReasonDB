@@ -1,4 +1,4 @@
-FROM rust:1.88-alpine AS chef
+FROM rust:1.97-alpine AS chef
 
 RUN apk add --no-cache musl-dev pkgconfig openssl-dev openssl-libs-static perl make curl
 RUN cargo install cargo-chef --locked

@@ -2,7 +2,7 @@
 //!
 //! Stores ingestion jobs in redb so they survive server restarts.
 
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 
 use super::{NodeStore, JOBS_ORDER_TABLE, JOBS_TABLE};
 use crate::error::{Result, StorageError};
@@ -54,13 +54,11 @@ impl NodeStore {
             .open_table(JOBS_TABLE)
             .map_err(StorageError::from)?;
 
-        match table
+        let owned = table
             .get(id)
             .map_err(|e| StorageError::TableError(e.to_string()))?
-        {
-            Some(value) => Ok(Some(value.value().to_vec())),
-            None => Ok(None),
-        }
+            .map(|value| value.value().to_vec());
+        Ok(owned)
     }
 
     /// List recent jobs (newest first), up to `limit`.

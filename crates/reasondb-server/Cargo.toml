@@ -23,10 +23,9 @@ reasondb-plugin = { path = "../reasondb-plugin" }
 redb.workspace = true
 
 # Web framework
-# Stay on axum 0.7 until axum-test has a stable 0.8-compatible release.
-axum = { version = "0.7", features = ["multipart", "macros"] }
+axum = { version = "0.8", features = ["multipart", "macros"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "trace", "limit"] }
+tower-http = { version = "0.7", features = ["cors", "trace", "limit"] }
 
 # Async
 async-trait = "0.1"
@@ -64,11 +63,9 @@ clap = { version = "4", features = ["derive", "env"] }
 tempfile = "3"
 url = { workspace = true }
 
-# OpenAPI documentation
+# OpenAPI documentation (utoipa-swagger-ui 9 tracks axum 0.8 + utoipa 5)
 utoipa = { version = "5", features = ["axum_extras"] }
-utoipa-swagger-ui = { version = "8", features = ["axum"] }
-# Pin: utoipa-swagger-ui 8.x build.rs is incompatible with zip >= 2.5
-zip = "=2.4.2"
+utoipa-swagger-ui = { version = "9", features = ["axum"] }
 
 [dev-dependencies]
-axum-test = "15"
+axum-test = "21"

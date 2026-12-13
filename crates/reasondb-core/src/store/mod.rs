@@ -32,12 +32,67 @@ mod traces;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use redb::{Database, MultimapTableDefinition, TableDefinition};
+use redb::{Database, MultimapTableDefinition, ReadableDatabase, TableDefinition};
+use tracing::warn;
 
-use crate::error::{Result, StorageError};
+use crate::error::{ReasonError, Result, StorageError};
+
+/// Open or create a redb database, upgrading on-disk file format v2 → v3 when needed.
+///
+/// ReasonDB previously used redb 2.x, which wrote **file format v2**. redb 3+/5 only
+/// open **file format v3**. Existing databases are migrated in-place via the redb 2.6
+/// bridge (`Database::upgrade()`), which is idempotent.
+///
+/// Value encodings used by ReasonDB (`&str` / `&[u8]` payloads) are unchanged in redb 5;
+/// only the file envelope is rewritten. App-level record migrations (bincode → MessagePack)
+/// remain separate in [`migration`].
+pub fn open_database<P: AsRef<Path>>(path: P) -> Result<Database> {
+    let path = path.as_ref();
+    match Database::create(path) {
+        Ok(db) => Ok(db),
+        Err(redb::DatabaseError::UpgradeRequired(version)) => {
+            warn!(
+                path = %path.display(),
+                from_version = version,
+                "redb file format upgrade required (v2 → v3); upgrading in place"
+            );
+            upgrade_database_file_format(path)?;
+            Database::create(path).map_err(|e| {
+                ReasonError::Storage(StorageError::OpenError(format!(
+                    "Failed to open database at {} after file-format upgrade: {e}",
+                    path.display()
+                )))
+            })
+        }
+        Err(e) => Err(ReasonError::Storage(StorageError::from(e))),
+    }
+}
+
+/// Migrate an existing redb v2 database file to v3 using the redb 2.6 bridge.
+fn upgrade_database_file_format(path: &Path) -> Result<()> {
+    let path_buf = PathBuf::from(path);
+    let mut db = redb_v2::Database::open(&path_buf).map_err(|e| {
+        ReasonError::Storage(StorageError::OpenError(format!(
+            "Failed to open redb v2 database at {} for upgrade: {e}. \
+             Ensure no other ReasonDB process has the file open, then retry. \
+             If this keeps failing, restore from a backup and re-import.",
+            path.display()
+        )))
+    })?;
+    db.upgrade().map_err(|e| {
+        ReasonError::Storage(StorageError::OpenError(format!(
+            "Failed to upgrade redb database at {} from file format v2 to v3: {e}. \
+             The file may be damaged; restore from a backup.",
+            path.display()
+        )))
+    })?;
+    // Drop the 2.6 handle so the file lock is released before redb 5 reopens.
+    drop(db);
+    Ok(())
+}
 
 // ==================== Table Definitions ====================
 
@@ -129,7 +184,7 @@ impl NodeStore {
     ///
     /// Returns an error if the database cannot be opened or created.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let db = Database::create(path).map_err(StorageError::from)?;
+        let db = open_database(path)?;
         Self::initialize_tables(&db)?;
         Ok(Self { db: Arc::new(db) })
     }
@@ -267,4 +322,53 @@ pub struct StoreStats {
     pub total_nodes: usize,
     pub total_documents: usize,
     pub total_tables: usize,
+}
+
+#[cfg(test)]
+mod open_database_tests {
+    use super::open_database;
+    use redb::{ReadableDatabase, ReadableTable};
+    use tempfile::tempdir;
+
+    /// Create a v2-format DB with redb 2.6, then open it via redb 5's upgrade path.
+    #[test]
+    fn upgrades_v2_file_format_in_place() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("legacy-v2.redb");
+
+        // redb 2.6 creates file format v2 by default.
+        {
+            let db = redb_v2::Database::create(&path).expect("create v2 db");
+            let txn = db.begin_write().unwrap();
+            {
+                let mut table = txn
+                    .open_table(redb_v2::TableDefinition::<&str, &[u8]>::new("nodes"))
+                    .unwrap();
+                table.insert("k", b"v".as_slice()).unwrap();
+            }
+            txn.commit().unwrap();
+        }
+
+        // open_database should detect UpgradeRequired, migrate via 2.6, then open with 5.x
+        let db = open_database(&path).expect("upgrade + open");
+        let txn = db.begin_read().unwrap();
+        let table = txn
+            .open_table(redb::TableDefinition::<&str, &[u8]>::new("nodes"))
+            .unwrap();
+        let guard = table
+            .get("k")
+            .unwrap()
+            .expect("value present after upgrade");
+        assert_eq!(guard.value(), b"v");
+    }
+
+    #[test]
+    fn creates_fresh_v3_database() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("fresh.redb");
+        let db = open_database(&path).expect("create");
+        drop(db);
+        // Re-open without upgrade path
+        let _db = open_database(&path).expect("reopen");
+    }
 }

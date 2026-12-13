@@ -2,7 +2,7 @@
 //!
 //! PageNodes represent hierarchical content within documents.
 
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 
 use super::migration::deserialize_node;
 use super::{NodeStore, DOC_NODES_INDEX, NODES_TABLE};
@@ -73,14 +73,12 @@ impl NodeStore {
             .open_table(NODES_TABLE)
             .map_err(StorageError::from)?;
 
-        match table
+        let owned = table
             .get(id)
             .map_err(|e| StorageError::TableError(e.to_string()))?
-        {
-            Some(value) => {
-                let node = deserialize_node(value.value())?;
-                Ok(Some(node))
-            }
+            .map(|value| value.value().to_vec());
+        match owned {
+            Some(bytes) => Ok(Some(deserialize_node(&bytes)?)),
             None => Ok(None),
         }
     }
@@ -257,12 +255,13 @@ impl NodeStore {
             .open_table(DOC_NODES_INDEX)
             .map_err(StorageError::from)?;
 
-        match table
+        let owned = table
             .get(doc_id)
             .map_err(|e| StorageError::TableError(e.to_string()))?
-        {
-            Some(value) => {
-                let ids: Vec<NodeId> = serde_json::from_slice(value.value())
+            .map(|value| value.value().to_vec());
+        match owned {
+            Some(bytes) => {
+                let ids: Vec<NodeId> = serde_json::from_slice(&bytes)
                     .map_err(|e| StorageError::TableError(e.to_string()))?;
                 Ok(ids)
             }

@@ -10,11 +10,14 @@
 //! - Google Vertex AI (Gemini via OpenAI-compatible endpoint)
 //! - AWS Bedrock (Claude, etc. via Converse API)
 //!
-//! Uses structured output extraction via `schemars::JsonSchema`.
+//! Uses rig-core 0.47 `CompletionRequest` + `Model::call` with optional
+//! `output_schema` (schemars) for structured JSON extraction.
 
 use async_trait::async_trait;
 use reqwest::Client as ReqwestClient;
-use rig::completion::Prompt;
+use rig::completion::CompletionRequest;
+use rig::providers::anthropic::Anthropic;
+use rig::providers::openai::{OpenAI, OpenAIConfig};
 use serde::Serialize;
 use tracing::{debug, error, info, warn};
 
@@ -441,99 +444,51 @@ impl Reasoner {
             model = self.provider.model(),
             "LLM extraction request"
         );
+
+        let schema = schemars::schema_for!(T);
+        let default_preamble =
+            "You are a JSON extraction assistant. Always respond with valid JSON only, no other text.";
+
         match &self.provider {
             LLMProvider::OpenAI { api_key, model } => {
-                let client = rig::providers::openai::Client::new(api_key);
-                let mut builder = client.extractor::<T>(model);
-                if let Some(preamble) = &self.options.system_prompt {
-                    builder = builder.preamble(preamble);
-                }
-                let extractor = builder.build();
-
-                extractor
-                    .extract(prompt)
-                    .await
-                    .map_err(|e| ReasonError::Reasoning(format!("OpenAI extraction error: {}", e)))
+                let client = OpenAI::new(api_key);
+                let req = self.completion_request(prompt, default_preamble, 4096, Some(schema));
+                let text = self
+                    .call_chat_text(&client, model, req, "OpenAI extraction")
+                    .await?;
+                Self::parse_structured_json(&text)
             }
             LLMProvider::Anthropic { api_key, model } => {
-                // rig-core 0.6.1's ExtractorBuilder doesn't expose max_tokens()
-                // and its calculate_max_tokens doesn't know Claude 4.x models,
-                // so we use agent + manual JSON parsing with a repair fallback.
-                let client = rig::providers::anthropic::ClientBuilder::new(api_key).build();
-                let default_preamble = "You are a JSON extraction assistant. Always respond with valid JSON only, no other text.";
-                let mut builder = client
-                    .agent(model)
-                    .max_tokens(self.effective_max_tokens(4096))
-                    .preamble(self.effective_preamble(default_preamble));
-                builder = self.apply_agent_options(builder);
-                let agent = builder.build();
-
-                let schema = schemars::schema_for!(T);
+                // Keep schema-in-prompt + repair for Anthropic reliability; also
+                // attach output_schema when the wire supports it.
+                let client = Anthropic::new(api_key);
                 let schema_json = serde_json::to_string_pretty(&schema)
-                    .map_err(|e| ReasonError::Reasoning(format!("Schema error: {}", e)))?;
-
+                    .map_err(|e| ReasonError::Reasoning(format!("Schema error: {e}")))?;
                 let extraction_prompt = format!(
                     "Extract the following information and return ONLY valid JSON matching this schema.\n\
                     IMPORTANT: When the schema has an array of objects, return EACH item as a SEPARATE object in the array.\n\n\
-                    Schema:\n{}\n\nText:\n{}",
-                    schema_json, prompt
+                    Schema:\n{schema_json}\n\nText:\n{prompt}"
                 );
-
-                let response = agent.prompt(&extraction_prompt).await.map_err(|e| {
-                    error!("Anthropic API call failed: {}", e);
-                    ReasonError::Reasoning(format!("Anthropic completion error: {}", e))
-                })?;
-
+                let req = self.completion_request(
+                    &extraction_prompt,
+                    default_preamble,
+                    4096,
+                    Some(schema),
+                );
+                let response = self.call_anthropic_text(&client, model, req).await?;
                 debug!(
                     response_len = response.len(),
                     "Anthropic raw response (first 500 chars): {}",
                     response.chars().take(500).collect::<String>()
                 );
-
-                let json_str = extract_json_from_response(&response);
-
-                match serde_json::from_str(json_str) {
-                    Ok(parsed) => Ok(parsed),
-                    Err(e) => {
-                        let err_msg = e.to_string();
-                        if err_msg.contains("duplicate field") {
-                            let field = err_msg
-                                .strip_prefix("duplicate field `")
-                                .and_then(|s| s.split('`').next())
-                                .unwrap_or("node_id");
-                            if let Some(repaired) = repair_duplicate_key_json(json_str, field) {
-                                if let Ok(parsed) = serde_json::from_str(&repaired) {
-                                    warn!(
-                                        "Anthropic returned duplicate-key JSON (field '{}'), repaired successfully",
-                                        field
-                                    );
-                                    return Ok(parsed);
-                                }
-                            }
-                        }
-                        warn!(
-                            "Anthropic JSON parse failed: {}. Raw response: {}",
-                            e,
-                            json_str.chars().take(500).collect::<String>()
-                        );
-                        Err(ReasonError::Reasoning(format!(
-                            "Failed to parse Anthropic JSON response: {}. Response was: {}",
-                            e, json_str
-                        )))
-                    }
-                }
+                Self::parse_structured_json(&response)
             }
             LLMProvider::Gemini { api_key, model } => {
-                // rig-core 0.6.1's Gemini extractor uses function calling which is broken:
-                // parameters are dropped (TODO comment in rig source) and the tool struct
-                // uses singular `functionDeclaration` instead of the plural array the API
-                // expects — causing consistent HTTP 400 errors.
-                // Use a direct API call with responseMimeType + schema-in-prompt instead.
-                let schema = schemars::schema_for!(T);
+                // Direct HTTP: responseMimeType + schema-in-prompt (rig Gemini
+                // structured output paths have historically been fragile).
                 let schema_json = serde_json::to_string_pretty(&schema)
-                    .map_err(|e| ReasonError::Reasoning(format!("Schema error: {}", e)))?;
+                    .map_err(|e| ReasonError::Reasoning(format!("Schema error: {e}")))?;
 
-                let default_preamble = "You are a JSON extraction assistant. Always respond with valid JSON only, no other text.";
                 let preamble = self
                     .options
                     .system_prompt
@@ -543,14 +498,10 @@ impl Reasoner {
                 let extraction_prompt = format!(
                     "Extract the following information and return ONLY valid JSON matching this schema.\n\
                     IMPORTANT: When the schema has an array of objects, return EACH item as a SEPARATE object in the array.\n\n\
-                    Schema:\n{}\n\nText:\n{}",
-                    schema_json, prompt
+                    Schema:\n{schema_json}\n\nText:\n{prompt}"
                 );
 
                 // thinkingBudget: 0 disables the thinking phase on gemini-2.5-flash.
-                // Without this, the model burns 2,500-4,000 tokens on reasoning before
-                // producing any visible output, exhausting the maxOutputTokens budget and
-                // truncating the JSON response. Structured extraction needs no deep reasoning.
                 let request_body = serde_json::json!({
                     "contents": [{
                         "parts": [{"text": extraction_prompt}],
@@ -572,25 +523,23 @@ impl Reasoner {
                 let http_client = ReqwestClient::new();
                 let response = http_client
                     .post(format!(
-                        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-                        model, api_key
+                        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
                     ))
                     .json(&request_body)
                     .send()
                     .await
-                    .map_err(|e| ReasonError::Reasoning(format!("Gemini HTTP error: {}", e)))?;
+                    .map_err(|e| ReasonError::Reasoning(format!("Gemini HTTP error: {e}")))?;
 
                 if !response.status().is_success() {
                     let status = response.status();
                     let body = response.text().await.unwrap_or_default();
                     return Err(ReasonError::Reasoning(format!(
-                        "Gemini extraction error: PromptError: CompletionError: HttpError: HTTP status client error ({}) for url ({}/v1beta/models/{}:generateContent): {}",
-                        status, "https://generativelanguage.googleapis.com", model, body
+                        "Gemini extraction error: HTTP {status}: {body}"
                     )));
                 }
 
                 let response_json: serde_json::Value = response.json().await.map_err(|e| {
-                    ReasonError::Reasoning(format!("Gemini response parse error: {}", e))
+                    ReasonError::Reasoning(format!("Gemini response parse error: {e}"))
                 })?;
 
                 let finish_reason = response_json["candidates"][0]["finishReason"]
@@ -639,77 +588,45 @@ impl Reasoner {
                         ))
                     })?;
 
-                let json_str = extract_json_from_response(text);
-                serde_json::from_str(json_str).map_err(|e| {
-                    ReasonError::Reasoning(format!(
-                        "Failed to parse Gemini JSON response: {}. Response was: {}",
-                        e,
-                        json_str.chars().take(500).collect::<String>()
-                    ))
-                })
+                Self::parse_structured_json(text)
             }
             LLMProvider::Glm { api_key, model } => {
-                let client = rig::providers::openai::Client::from_url(
-                    api_key,
-                    "https://open.bigmodel.cn/api/paas/v4",
-                );
-                let mut builder = client.extractor::<T>(model);
-                if let Some(preamble) = &self.options.system_prompt {
-                    builder = builder.preamble(preamble);
-                }
-                let extractor = builder.build();
-
-                extractor
-                    .extract(prompt)
-                    .await
-                    .map_err(|e| ReasonError::Reasoning(format!("GLM extraction error: {}", e)))
+                let client =
+                    Self::openai_compatible_client(api_key, "https://open.bigmodel.cn/api/paas/v4");
+                let req = self.completion_request(prompt, default_preamble, 4096, Some(schema));
+                let text = self
+                    .call_chat_text(&client, model, req, "GLM extraction")
+                    .await?;
+                Self::parse_structured_json(&text)
             }
             LLMProvider::Kimi { api_key, model } => {
-                let client =
-                    rig::providers::openai::Client::from_url(api_key, "https://api.moonshot.ai/v1");
-                let default_preamble = "You are a structured data extraction assistant. Extract the requested information accurately.";
-                let mut builder = client
-                    .extractor::<T>(model)
-                    .preamble(self.effective_preamble(default_preamble));
-                if let Some(preamble) = &self.options.system_prompt {
-                    builder = builder.preamble(preamble);
-                }
-                let extractor = builder.build();
-
-                extractor
-                    .extract(prompt)
-                    .await
-                    .map_err(|e| ReasonError::Reasoning(format!("Kimi extraction error: {}", e)))
+                let client = Self::openai_compatible_client(api_key, "https://api.moonshot.ai/v1");
+                let kimi_preamble = "You are a structured data extraction assistant. Extract the requested information accurately.";
+                let req = self.completion_request(prompt, kimi_preamble, 4096, Some(schema));
+                let text = self
+                    .call_chat_text(&client, model, req, "Kimi extraction")
+                    .await?;
+                Self::parse_structured_json(&text)
             }
             LLMProvider::Ollama { base_url, model } => {
-                let client = rig::providers::openai::Client::from_url("ollama", base_url);
-                let mut builder = client.extractor::<T>(model);
-                if let Some(preamble) = &self.options.system_prompt {
-                    builder = builder.preamble(preamble);
-                }
-                let extractor = builder.build();
-
-                extractor
-                    .extract(prompt)
-                    .await
-                    .map_err(|e| ReasonError::Reasoning(format!("Ollama extraction error: {}", e)))
+                let client = Self::openai_compatible_client("ollama", base_url);
+                let req = self.completion_request(prompt, default_preamble, 4096, Some(schema));
+                let text = self
+                    .call_chat_text(&client, model, req, "Ollama extraction")
+                    .await?;
+                Self::parse_structured_json(&text)
             }
             LLMProvider::Vertex {
                 base_url,
                 api_key,
                 model,
             } => {
-                let client = rig::providers::openai::Client::from_url(api_key.as_str(), base_url);
-                let mut builder = client.extractor::<T>(model);
-                if let Some(preamble) = &self.options.system_prompt {
-                    builder = builder.preamble(preamble);
-                }
-                let extractor = builder.build();
-
-                extractor
-                    .extract(prompt)
-                    .await
-                    .map_err(|e| ReasonError::Reasoning(format!("Vertex extraction error: {}", e)))
+                let client = Self::openai_compatible_client(api_key, base_url);
+                let req = self.completion_request(prompt, default_preamble, 4096, Some(schema));
+                let text = self
+                    .call_chat_text(&client, model, req, "Vertex extraction")
+                    .await?;
+                Self::parse_structured_json(&text)
             }
             #[cfg(feature = "bedrock")]
             LLMProvider::Bedrock { region, model } => {
@@ -718,18 +635,15 @@ impl Reasoner {
                     .load()
                     .await;
                 let client = aws_sdk_bedrockruntime::Client::new(&config);
-                let default_preamble = "You are a JSON extraction assistant. Always respond with valid JSON only, no other text.";
                 let system = vec![aws_sdk_bedrockruntime::types::SystemContentBlock::Text(
                     self.effective_preamble(default_preamble).to_string(),
                 )];
-                let schema = schemars::schema_for!(T);
                 let schema_json = serde_json::to_string_pretty(&schema)
-                    .map_err(|e| ReasonError::Reasoning(format!("Schema error: {}", e)))?;
+                    .map_err(|e| ReasonError::Reasoning(format!("Schema error: {e}")))?;
                 let extraction_prompt = format!(
                     "Extract the following information and return ONLY valid JSON matching this schema.\n\
                     IMPORTANT: When the schema has an array of objects, return EACH item as a SEPARATE object in the array.\n\n\
-                    Schema:\n{}\n\nText:\n{}",
-                    schema_json, prompt
+                    Schema:\n{schema_json}\n\nText:\n{prompt}"
                 );
                 let user_message = aws_sdk_bedrockruntime::types::Message::builder()
                     .role(aws_sdk_bedrockruntime::types::ConversationRole::User)
@@ -750,36 +664,11 @@ impl Reasoner {
                     .send()
                     .await
                     .map_err(|e| {
-                        error!("Bedrock Converse failed: {}", e);
-                        ReasonError::Reasoning(format!("Bedrock extraction error: {}", e))
+                        error!("Bedrock Converse failed: {e}");
+                        ReasonError::Reasoning(format!("Bedrock extraction error: {e}"))
                     })?;
                 let response_text = extract_bedrock_message_text(response.output())?;
-                let json_str = extract_json_from_response(&response_text);
-                match serde_json::from_str(json_str) {
-                    Ok(parsed) => Ok(parsed),
-                    Err(e) => {
-                        let err_msg = e.to_string();
-                        if err_msg.contains("duplicate field") {
-                            let field = err_msg
-                                .strip_prefix("duplicate field `")
-                                .and_then(|s| s.split('`').next())
-                                .unwrap_or("node_id");
-                            if let Some(repaired) = repair_duplicate_key_json(json_str, field) {
-                                if let Ok(parsed) = serde_json::from_str(&repaired) {
-                                    warn!(
-                                        "Bedrock returned duplicate-key JSON (field '{}'), repaired successfully",
-                                        field
-                                    );
-                                    return Ok(parsed);
-                                }
-                            }
-                        }
-                        Err(ReasonError::Reasoning(format!(
-                            "Failed to parse Bedrock JSON response: {}. Response was: {}",
-                            e, json_str
-                        )))
-                    }
-                }
+                Self::parse_structured_json(&response_text)
             }
             #[cfg(not(feature = "bedrock"))]
             LLMProvider::Bedrock { .. } => Err(ReasonError::Reasoning(
@@ -800,24 +689,94 @@ impl Reasoner {
         lean.extract(prompt).await
     }
 
-    /// Apply LlmOptions to a rig AgentBuilder.
-    fn apply_agent_options<M: rig::completion::CompletionModel>(
+    /// Build a rig `CompletionRequest` from current LLM options.
+    fn completion_request(
         &self,
-        mut builder: rig::agent::AgentBuilder<M>,
-    ) -> rig::agent::AgentBuilder<M> {
+        prompt: &str,
+        default_preamble: &str,
+        default_max_tokens: u64,
+        schema: Option<schemars::Schema>,
+    ) -> CompletionRequest {
+        let mut req = CompletionRequest::new(prompt.to_string())
+            .preamble(self.effective_preamble(default_preamble))
+            .max_tokens(Some(self.effective_max_tokens(default_max_tokens)));
         if let Some(temp) = self.effective_temperature() {
-            builder = builder.temperature(temp);
-        }
-        if let Some(max) = self.options.max_tokens {
-            builder = builder.max_tokens(max);
-        }
-        if let Some(preamble) = &self.options.system_prompt {
-            builder = builder.preamble(preamble);
+            req = req.temperature(Some(temp));
         }
         if let Some(params) = self.additional_params_json() {
-            builder = builder.additional_params(params);
+            req = req.additional_params(Some(params));
         }
-        builder
+        if let Some(schema) = schema {
+            req = req.output_schema(Some(schema));
+        }
+        req
+    }
+
+    /// OpenAI-compatible client at an arbitrary base URL.
+    fn openai_compatible_client(api_key: &str, base_url: &str) -> OpenAI {
+        OpenAIConfig::new(api_key).with_base_url(base_url).client()
+    }
+
+    /// Call a chat-completions model and return concatenated assistant text.
+    async fn call_chat_text(
+        &self,
+        client: &OpenAI,
+        model: &str,
+        req: CompletionRequest,
+        label: &str,
+    ) -> Result<String> {
+        let response = client
+            .chat(model)
+            .call(req)
+            .await
+            .map_err(|e| ReasonError::Reasoning(format!("{label} error: {e}")))?;
+        Ok(response.text())
+    }
+
+    /// Call Anthropic Messages and return concatenated assistant text.
+    async fn call_anthropic_text(
+        &self,
+        client: &Anthropic,
+        model: &str,
+        req: CompletionRequest,
+    ) -> Result<String> {
+        let response = client.completion(model).call(req).await.map_err(|e| {
+            error!("Anthropic API call failed: {e}");
+            ReasonError::Reasoning(format!("Anthropic error: {e}"))
+        })?;
+        Ok(response.text())
+    }
+
+    /// Parse JSON (with markdown/fence stripping + duplicate-key repair) into T.
+    fn parse_structured_json<T>(response: &str) -> Result<T>
+    where
+        T: serde::de::DeserializeOwned,
+    {
+        let json_str = extract_json_from_response(response);
+        match serde_json::from_str(json_str) {
+            Ok(parsed) => Ok(parsed),
+            Err(e) => {
+                let err_msg = e.to_string();
+                if err_msg.contains("duplicate field") {
+                    let field = err_msg
+                        .strip_prefix("duplicate field `")
+                        .and_then(|s| s.split('`').next())
+                        .unwrap_or("node_id");
+                    if let Some(repaired) = repair_duplicate_key_json(json_str, field) {
+                        if let Ok(parsed) = serde_json::from_str(&repaired) {
+                            warn!(
+                                "LLM returned duplicate-key JSON (field '{field}'), repaired successfully"
+                            );
+                            return Ok(parsed);
+                        }
+                    }
+                }
+                Err(ReasonError::Reasoning(format!(
+                    "Failed to parse JSON response: {e}. Response was: {}",
+                    json_str.chars().take(500).collect::<String>()
+                )))
+            }
+        }
     }
 
     /// Execute a simple completion (for summarization)
@@ -827,37 +786,25 @@ impl Reasoner {
             model = self.provider.model(),
             "LLM completion request"
         );
+        let default_preamble = "You are a helpful assistant.";
         match &self.provider {
             LLMProvider::OpenAI { api_key, model } => {
-                let client = rig::providers::openai::Client::new(api_key);
-                let agent = self.apply_agent_options(client.agent(model)).build();
-
-                agent
-                    .prompt(prompt)
+                let client = OpenAI::new(api_key);
+                let req = self.completion_request(prompt, default_preamble, 4096, None);
+                self.call_chat_text(&client, model, req, "OpenAI completion")
                     .await
-                    .map_err(|e| ReasonError::Reasoning(format!("OpenAI completion error: {}", e)))
             }
             LLMProvider::Anthropic { api_key, model } => {
-                let client = rig::providers::anthropic::ClientBuilder::new(api_key).build();
-                let mut builder = client
-                    .agent(model)
-                    .max_tokens(self.effective_max_tokens(4096));
-                builder = self.apply_agent_options(builder);
-
-                let agent = builder.build();
-                agent.prompt(prompt).await.map_err(|e| {
-                    error!("Anthropic completion call failed: {}", e);
-                    ReasonError::Reasoning(format!("Anthropic completion error: {}", e))
-                })
+                let client = Anthropic::new(api_key);
+                let req = self.completion_request(prompt, default_preamble, 4096, None);
+                self.call_anthropic_text(&client, model, req).await
             }
             LLMProvider::Gemini { api_key, model } => {
-                // Direct HTTP call — same pattern as `extract` — so we can read
-                // usageMetadata and log token counts at INFO level.
                 let preamble = self
                     .options
                     .system_prompt
                     .as_deref()
-                    .unwrap_or("You are a helpful assistant.");
+                    .unwrap_or(default_preamble);
 
                 let mut generation_config = serde_json::json!({
                     "maxOutputTokens": self.effective_max_tokens(4096),
@@ -876,25 +823,23 @@ impl Reasoner {
                 let http_client = ReqwestClient::new();
                 let response = http_client
                     .post(format!(
-                        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-                        model, api_key
+                        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
                     ))
                     .json(&request_body)
                     .send()
                     .await
-                    .map_err(|e| ReasonError::Reasoning(format!("Gemini HTTP error: {}", e)))?;
+                    .map_err(|e| ReasonError::Reasoning(format!("Gemini HTTP error: {e}")))?;
 
                 if !response.status().is_success() {
                     let status = response.status();
                     let body = response.text().await.unwrap_or_default();
                     return Err(ReasonError::Reasoning(format!(
-                        "Gemini completion error: HTTP {} — {}",
-                        status, body
+                        "Gemini completion error: HTTP {status} — {body}"
                     )));
                 }
 
                 let response_json: serde_json::Value = response.json().await.map_err(|e| {
-                    ReasonError::Reasoning(format!("Gemini response parse error: {}", e))
+                    ReasonError::Reasoning(format!("Gemini response parse error: {e}"))
                 })?;
 
                 let finish_reason = response_json["candidates"][0]["finishReason"]
@@ -945,52 +890,33 @@ impl Reasoner {
                     .map(|s| s.to_string())
             }
             LLMProvider::Glm { api_key, model } => {
-                let client = rig::providers::openai::Client::from_url(
-                    api_key,
-                    "https://open.bigmodel.cn/api/paas/v4",
-                );
-                let agent = self.apply_agent_options(client.agent(model)).build();
-
-                agent
-                    .prompt(prompt)
+                let client =
+                    Self::openai_compatible_client(api_key, "https://open.bigmodel.cn/api/paas/v4");
+                let req = self.completion_request(prompt, default_preamble, 4096, None);
+                self.call_chat_text(&client, model, req, "GLM completion")
                     .await
-                    .map_err(|e| ReasonError::Reasoning(format!("GLM completion error: {}", e)))
             }
             LLMProvider::Kimi { api_key, model } => {
-                let client =
-                    rig::providers::openai::Client::from_url(api_key, "https://api.moonshot.ai/v1");
-                let mut builder = client.agent(model);
-                if self.options.system_prompt.is_none() {
-                    builder = builder.preamble("You are a helpful assistant.");
-                }
-                let agent = self.apply_agent_options(builder).build();
-
-                agent
-                    .prompt(prompt)
+                let client = Self::openai_compatible_client(api_key, "https://api.moonshot.ai/v1");
+                let req = self.completion_request(prompt, default_preamble, 4096, None);
+                self.call_chat_text(&client, model, req, "Kimi completion")
                     .await
-                    .map_err(|e| ReasonError::Reasoning(format!("Kimi completion error: {}", e)))
             }
             LLMProvider::Ollama { base_url, model } => {
-                let client = rig::providers::openai::Client::from_url("ollama", base_url);
-                let agent = self.apply_agent_options(client.agent(model)).build();
-
-                agent
-                    .prompt(prompt)
+                let client = Self::openai_compatible_client("ollama", base_url);
+                let req = self.completion_request(prompt, default_preamble, 4096, None);
+                self.call_chat_text(&client, model, req, "Ollama completion")
                     .await
-                    .map_err(|e| ReasonError::Reasoning(format!("Ollama completion error: {}", e)))
             }
             LLMProvider::Vertex {
                 base_url,
                 api_key,
                 model,
             } => {
-                let client = rig::providers::openai::Client::from_url(api_key.as_str(), base_url);
-                let agent = self.apply_agent_options(client.agent(model)).build();
-
-                agent
-                    .prompt(prompt)
+                let client = Self::openai_compatible_client(api_key, base_url);
+                let req = self.completion_request(prompt, default_preamble, 4096, None);
+                self.call_chat_text(&client, model, req, "Vertex completion")
                     .await
-                    .map_err(|e| ReasonError::Reasoning(format!("Vertex completion error: {}", e)))
             }
             #[cfg(feature = "bedrock")]
             LLMProvider::Bedrock { region, model } => {
@@ -1017,8 +943,8 @@ impl Reasoner {
                     .send()
                     .await
                     .map_err(|e| {
-                        error!("Bedrock Converse failed: {}", e);
-                        ReasonError::Reasoning(format!("Bedrock completion error: {}", e))
+                        error!("Bedrock Converse failed: {e}");
+                        ReasonError::Reasoning(format!("Bedrock completion error: {e}"))
                     })?;
                 extract_bedrock_message_text(response.output())
             }

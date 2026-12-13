@@ -5,25 +5,25 @@
 //! # Endpoints
 //!
 //! ## Ingestion
-//! - `POST /v1/tables/:name/ingest/file` - Upload and ingest a file into a table
-//! - `POST /v1/tables/:name/ingest/text` - Ingest raw text/markdown into a table
-//! - `POST /v1/tables/:name/ingest/batch` - Ingest multiple documents into a table
-//! - `POST /v1/tables/:name/ingest/url` - Ingest from URL into a table
+//! - `POST /v1/tables/{name}/ingest/file` - Upload and ingest a file into a table
+//! - `POST /v1/tables/{name}/ingest/text` - Ingest raw text/markdown into a table
+//! - `POST /v1/tables/{name}/ingest/batch` - Ingest multiple documents into a table
+//! - `POST /v1/tables/{name}/ingest/url` - Ingest from URL into a table
 //!
 //! ## Search
 //! - `POST /v1/search` - LLM-guided tree traversal search
 //!
 //! ## Documents
 //! - `GET /v1/documents` - List all documents
-//! - `GET /v1/documents/:id` - Get document details
-//! - `DELETE /v1/documents/:id` - Delete a document
-//! - `GET /v1/documents/:id/nodes` - Get all nodes
-//! - `GET /v1/documents/:id/tree` - Get as tree structure
+//! - `GET /v1/documents/{id}` - Get document details
+//! - `DELETE /v1/documents/{id}` - Delete a document
+//! - `GET /v1/documents/{id}/nodes` - Get all nodes
+//! - `GET /v1/documents/{id}/tree` - Get as tree structure
 //!
 //! ## Authentication
 //! - `POST /v1/auth/keys` - Create API key
 //! - `GET /v1/auth/keys` - List API keys
-//! - `DELETE /v1/auth/keys/:id` - Revoke API key
+//! - `DELETE /v1/auth/keys/{id}` - Revoke API key
 //!
 //! ## Documentation
 //! - `GET /swagger-ui` - Interactive API documentation
@@ -32,21 +32,24 @@
 //! # Example
 //!
 //! ```no_run
-//! use reasondb_server::{AppState, ServerConfig, create_server};
-//! use reasondb_core::{store::NodeStore, llm::provider::{LLMProvider, Reasoner}, TextIndex, ApiKeyStore};
+//! use reasondb_server::{AppState, ServerConfig};
+//! use reasondb_core::{
+//!     store::NodeStore,
+//!     llm::provider::{LLMProvider, Reasoner},
+//!     TextIndex, ApiKeyStore,
+//! };
 //! use std::sync::Arc;
-//! use redb::Database;
 //!
 //! #[tokio::main]
 //! async fn main() {
 //!     let config = ServerConfig::default();
-//!     let db = Arc::new(Database::create(&config.db_path).unwrap());
+//!     let db = Arc::new(reasondb_core::open_database(&config.db_path).unwrap());
 //!     let store = NodeStore::from_db(Arc::clone(&db)).unwrap();
 //!     let text_index = TextIndex::open("./search_index").unwrap();
 //!     let api_key_store = ApiKeyStore::new(db).unwrap();
 //!     let reasoner = Reasoner::new(LLMProvider::openai("sk-..."));
-//!     let (state, _job_rx) = AppState::new(store, text_index, reasoner, api_key_store, config.clone());
-//!     
+//!     let (_state, _job_rx) =
+//!         AppState::new(store, text_index, reasoner, api_key_store, config.clone());
 //!     // Server would be started here
 //! }
 //! ```
@@ -84,7 +87,6 @@ use reasondb_core::{
     store::NodeStore,
     text_index::TextIndex,
 };
-use redb::Database;
 use std::sync::Arc;
 use tower_http::{
     cors::{Any, CorsLayer},
@@ -207,7 +209,7 @@ pub async fn run_server() -> anyhow::Result<()> {
     // Open a single shared database handle. redb requires one Database per file;
     // opening twice (NodeStore::open + ApiKeyStore) risks lock contention/corruption.
     info!("Opening database: {}", database);
-    let db = Arc::new(Database::create(&database)?);
+    let db = Arc::new(reasondb_core::open_database(&database)?);
     let store = NodeStore::from_db(Arc::clone(&db))?;
 
     // Open or create text index for BM25 search

@@ -11,10 +11,10 @@ name = "reasondb-webui"
 path = "src/main.rs"
 
 [dependencies]
-# Web framework (match reasondb-server axum 0.7)
-axum = { version = "0.7", features = ["macros", "form"] }
-axum-extra = { version = "0.9", features = ["cookie", "form"] }
-tower-http = { version = "0.6", features = ["trace"] }
+# Web framework (match reasondb-server axum 0.8)
+axum = { version = "0.8", features = ["macros", "form"] }
+axum-extra = { version = "0.12", features = ["cookie", "form"] }
+tower-http = { version = "0.7", features = ["trace"] }
 tower = "0.5"
 http = "1"
 

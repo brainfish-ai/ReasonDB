@@ -16,7 +16,6 @@ use reasondb_server::{
     create_server, init_metrics, jobs, routes, AppState, AuthConfig, ClusterNodeConfig,
     RateLimitConfig, ServerConfig,
 };
-use redb::Database;
 use std::sync::Arc;
 use tracing::{info, warn, Level};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
@@ -175,7 +174,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Open database (shared between all stores)
     info!("Opening database: {}", args.database);
-    let db = Arc::new(Database::create(&args.database)?);
+    let db = Arc::new(reasondb_core::open_database(&args.database)?);
     let store = NodeStore::from_db(Arc::clone(&db))?;
 
     // Open or create text index for BM25 search (in same directory as database)

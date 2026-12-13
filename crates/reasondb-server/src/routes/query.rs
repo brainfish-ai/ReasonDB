@@ -639,7 +639,7 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
             let _ = sse_tx.send(event).await;
             drop(sse_tx);
             let stream = ReceiverStream::new(sse_rx).map(Ok::<_, Infallible>);
-            return Ok(Sse::new(stream));
+            return Ok(sse_with_keepalive(stream));
         }
         Statement::Delete(dq) => {
             let result = state
@@ -654,7 +654,7 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
             let _ = sse_tx.send(event).await;
             drop(sse_tx);
             let stream = ReceiverStream::new(sse_rx).map(Ok::<_, Infallible>);
-            return Ok(Sse::new(stream));
+            return Ok(sse_with_keepalive(stream));
         }
         Statement::Select(_) => {}
     }
@@ -678,7 +678,7 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
             let _ = sse_tx.send(err_event).await;
             drop(sse_tx);
             let stream = ReceiverStream::new(sse_rx).map(Ok::<_, Infallible>);
-            return Ok(Sse::new(stream));
+            return Ok(sse_with_keepalive(stream));
         }
 
         // Check cache first
@@ -880,15 +880,20 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
     }
 
     let stream = ReceiverStream::new(sse_rx).map(Ok::<_, Infallible>);
-    // Keep-alive heartbeats every 15 s so NAT gateways and stateful firewalls
-    // don't silently tear down the connection during long REASON queries.
-    // Without this, connections over the internet drop after ~30-60 s of
-    // silence and the client receives "Stream ended without results".
-    Ok(Sse::new(stream).keep_alive(
+    Ok(sse_with_keepalive(stream))
+}
+
+/// Wrap an SSE event stream with 15s keep-alive heartbeats so NAT/firewalls
+/// don't tear down long REASON queries.
+fn sse_with_keepalive<S>(stream: S) -> Sse<axum::response::sse::KeepAliveStream<S>>
+where
+    S: Stream<Item = Result<Event, Infallible>> + Send + 'static,
+{
+    Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .text("heartbeat"),
-    ))
+    )
 }
 
 // ---------------------------------------------------------------------------

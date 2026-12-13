@@ -2,6 +2,7 @@
 //!
 //! This module provides filtered document queries using secondary indexes.
 
+use redb::ReadableDatabase;
 use std::collections::HashSet;
 
 use super::indexes::{format_metadata_key, get_doc_ids_from_index};

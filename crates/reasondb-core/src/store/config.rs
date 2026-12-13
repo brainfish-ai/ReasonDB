@@ -3,7 +3,7 @@
 //! Stores LLM settings (and future config) in the same ReDB database
 //! as documents and nodes. Uses JSON serialization for human-debuggability.
 
-use redb::TableDefinition;
+use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 use crate::error::{Result, StorageError};
 use crate::llm::config::LlmSettings;
@@ -23,15 +23,18 @@ impl NodeStore {
             .open_table(CONFIG_TABLE)
             .map_err(StorageError::from)?;
 
-        match table.get(LLM_SETTINGS_KEY) {
-            Ok(Some(guard)) => {
-                let bytes = guard.value();
-                let settings: LlmSettings = serde_json::from_slice(bytes)
+        let bytes = match table.get(LLM_SETTINGS_KEY) {
+            Ok(Some(guard)) => Some(guard.value().to_vec()),
+            Ok(None) => None,
+            Err(e) => return Err(StorageError::TableError(e.to_string()).into()),
+        };
+        match bytes {
+            Some(bytes) => {
+                let settings: LlmSettings = serde_json::from_slice(&bytes)
                     .map_err(|e| StorageError::Deserialization(format!("LLM settings: {}", e)))?;
                 Ok(Some(settings))
             }
-            Ok(None) => Ok(None),
-            Err(e) => Err(StorageError::TableError(e.to_string()).into()),
+            None => Ok(None),
         }
     }
 
