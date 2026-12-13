@@ -68,7 +68,7 @@ ReasonDB introduces **Hierarchical Reasoning Retrieval (HRR)**, a fundamentally 
 - **Hierarchical Reasoning Retrieval**: LLM-guided tree traversal with parallel beam search - AI navigates document structure instead of relying on similarity matching
 - **RQL Query Language**: SQL-like syntax with built-in `SEARCH` (BM25) and `REASON` (LLM) clauses in a single query
 - **Plugin Architecture**: Extensible extraction pipeline - PDF, Office, images, audio, and URLs out of the box via [MarkItDown](https://github.com/microsoft/markitdown)
-- **Multi-Provider LLM Support**: Anthropic, OpenAI, Gemini, Cohere, Vertex AI, AWS Bedrock, and more — switch providers without code changes
+- **Multi-Provider LLM Support**: Anthropic, OpenAI, Gemini, Cohere, Vertex AI, AWS Bedrock, Vercel AI Gateway, and more — switch providers without code changes
 - **Production Ready**: ACID-compliant storage, API key auth, rate limiting, async parallel traversal - all in a single Rust binary
 
 <h2>Contents</h2>
@@ -262,9 +262,12 @@ reasondb config init
 
 | Variable | Description | Required |
 |---|---|---|
-| `REASONDB_LLM_PROVIDER` | `openai`, `anthropic`, `gemini`, `cohere`, `glm`, `kimi`, `ollama`, `vertex`, `bedrock` | Yes |
-| `REASONDB_LLM_API_KEY` | API key for the chosen provider | Yes |
-| `REASONDB_MODEL` | Override the default model for the provider | No |
+| `REASONDB_LLM_PROVIDER` | `openai`, `anthropic`, `gemini`, `cohere`, `glm`, `kimi`, `ollama`, `vertex`, `bedrock`, `gateway` | Yes |
+| `REASONDB_LLM_API_KEY` | API key for the chosen provider | Yes\* |
+| `AI_GATEWAY_API_KEY` / `VERCEL_TEAM_TOKEN` | Gateway key when `REASONDB_LLM_PROVIDER=gateway` | Yes\* |
+| `REASONDB_MODEL` | Override the default model for the provider (e.g. `openai/gpt-6-luna` for gateway) | No |
+
+\* For `gateway`, set `AI_GATEWAY_API_KEY` (falls back to `VERCEL_TEAM_TOKEN`) or `REASONDB_LLM_API_KEY`. Other providers use `REASONDB_LLM_API_KEY` (except Ollama).
 
 #### Start the server
 

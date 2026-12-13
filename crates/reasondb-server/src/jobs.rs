@@ -471,8 +471,8 @@ async fn process_job<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     .or_else(|| Some(state.config.chunk_strategy.as_str()));
 
     let chunk_strategy = match chunk_strategy_str {
-        Some("markdown_aware") => reasondb_ingest::ChunkStrategy::MarkdownAware,
-        _ => reasondb_ingest::ChunkStrategy::Agentic,
+        Some("agentic") => reasondb_ingest::ChunkStrategy::Agentic,
+        _ => reasondb_ingest::ChunkStrategy::MarkdownAware,
     };
 
     let config = PipelineConfig {
@@ -673,18 +673,28 @@ fn index_document_nodes(
 
     // Collect all indexable nodes first, then add them in a single write-lock
     // acquisition instead of lock/unlock per node.
-    let entries: Vec<NodeIndexEntry<'_>> = nodes
+    // Enrich BM25 text with section title + summary next to body (cheap; no schema change).
+    let enriched: Vec<(String, String, String)> = nodes
         .iter()
         .filter_map(|node| {
             let content = node.content.as_ref()?.as_str();
-            Some(NodeIndexEntry {
-                document_id,
-                node_id: &node.id,
-                table_id,
-                title: &node.title,
-                content,
-                tags,
-            })
+            let text = if node.summary.is_empty() {
+                format!("{}\n{}", node.title, content)
+            } else {
+                format!("{}\n{}\n{}", node.title, node.summary, content)
+            };
+            Some((node.id.clone(), node.title.clone(), text))
+        })
+        .collect();
+    let entries: Vec<NodeIndexEntry<'_>> = enriched
+        .iter()
+        .map(|(node_id, title, content)| NodeIndexEntry {
+            document_id,
+            node_id,
+            table_id,
+            title,
+            content,
+            tags,
         })
         .collect();
 
