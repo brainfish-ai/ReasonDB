@@ -64,7 +64,7 @@ pub async fn list_plugins<R: ReasoningEngine>(
     })
 }
 
-/// GET /v1/plugins/:name - Get details of a specific plugin
+/// GET /v1/plugins/{name} - Get details of a specific plugin
 pub async fn get_plugin<R: ReasoningEngine>(
     State(state): State<Arc<AppState<R>>>,
     Path(name): Path<String>,
@@ -89,7 +89,7 @@ pub struct TestPluginResponse {
     pub error: Option<String>,
 }
 
-/// POST /v1/plugins/:name/test - Test a plugin with sample input (admin)
+/// POST /v1/plugins/{name}/test - Test a plugin with sample input (admin)
 pub async fn test_plugin<R: ReasoningEngine>(
     State(state): State<Arc<AppState<R>>>,
     Path(name): Path<String>,

@@ -33,7 +33,7 @@ impl PluginRegistry {
         self.plugins.push(manifest);
         // Keep sorted by priority descending so higher-priority plugins are tried first
         self.plugins
-            .sort_by(|a, b| b.capabilities.priority.cmp(&a.capabilities.priority));
+            .sort_by_key(|b| std::cmp::Reverse(b.capabilities.priority));
     }
 
     /// Scan a directory for plugin manifests and register them.

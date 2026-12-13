@@ -1,6 +1,6 @@
 //! API key storage using redb
 
-use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::sync::Arc;
 
 use super::{hash_api_key, ApiKey, ApiKeyMetadata};
@@ -55,11 +55,10 @@ impl ApiKeyStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(API_KEYS_TABLE)?;
 
-        if let Some(data) = table.get(id)? {
-            let key: ApiKey = bincode::deserialize(data.value())?;
-            Ok(Some(key))
-        } else {
-            Ok(None)
+        let bytes = table.get(id)?.map(|data| data.value().to_vec());
+        match bytes {
+            Some(data) => Ok(Some(bincode::deserialize(&data)?)),
+            None => Ok(None),
         }
     }
 
@@ -68,15 +67,18 @@ impl ApiKeyStore {
         let read_txn = self.db.begin_read()?;
         let hash_idx = read_txn.open_table(API_KEYS_HASH_INDEX)?;
 
-        if let Some(key_id) = hash_idx.get(key_hash)? {
-            let table = read_txn.open_table(API_KEYS_TABLE)?;
-            if let Some(data) = table.get(key_id.value())? {
-                let key: ApiKey = bincode::deserialize(data.value())?;
-                return Ok(Some(key));
-            }
+        let key_id = match hash_idx.get(key_hash)? {
+            Some(guard) => guard.value().to_string(),
+            None => return Ok(None),
+        };
+        let table = read_txn.open_table(API_KEYS_TABLE)?;
+        let bytes = table
+            .get(key_id.as_str())?
+            .map(|data| data.value().to_vec());
+        match bytes {
+            Some(data) => Ok(Some(bincode::deserialize(&data)?)),
+            None => Ok(None),
         }
-
-        Ok(None)
     }
 
     /// Look up a raw API key without validity checks.
@@ -141,14 +143,15 @@ impl ApiKeyStore {
             let read_txn = self.db.begin_read()?;
             let table = read_txn.open_table(API_KEYS_TABLE)?;
 
-            if let Some(data) = table.get(id)? {
-                let key: ApiKey = bincode::deserialize(data.value())?;
-                key.key_hash
-            } else {
-                return Err(ReasonDBError::NotFound(format!(
-                    "API key not found: {}",
-                    id
-                )));
+            let bytes = table.get(id)?.map(|data| data.value().to_vec());
+            match bytes {
+                Some(data) => bincode::deserialize::<ApiKey>(&data)?.key_hash,
+                None => {
+                    return Err(ReasonDBError::NotFound(format!(
+                        "API key not found: {}",
+                        id
+                    )));
+                }
             }
         };
 
@@ -179,7 +182,7 @@ impl ApiKeyStore {
         }
 
         // Sort by created_at descending (newest first)
-        keys.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        keys.sort_by_key(|b| std::cmp::Reverse(b.created_at));
 
         Ok(keys)
     }
@@ -206,7 +209,7 @@ mod tests {
     fn create_test_store() -> ApiKeyStore {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("test.redb");
-        let db = Arc::new(Database::create(db_path).unwrap());
+        let db = Arc::new(crate::open_database(db_path).unwrap());
         ApiKeyStore::new(db).unwrap()
     }
 

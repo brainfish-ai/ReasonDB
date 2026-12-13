@@ -3,7 +3,7 @@
 //! This module handles indexing documents for fast filtered queries.
 //! Indexes are maintained automatically when documents are inserted/updated/deleted.
 
-use redb::ReadableTable;
+use redb::{ReadableMultimapTable, ReadableTable};
 use serde_json::Value;
 
 use super::{IDX_METADATA, IDX_TABLE_DOCS, IDX_TAG_DOCS, TABLES_TABLE};
@@ -157,14 +157,15 @@ where
         .open_multimap_table(index)
         .map_err(StorageError::from)?;
 
-    let values = table
-        .get(key)
-        .map_err(|e| StorageError::TableError(e.to_string()))?;
-
     let mut ids = Vec::new();
-    for result in values {
-        let value = result.map_err(|e| StorageError::TableError(e.to_string()))?;
-        ids.push(value.value().to_string());
+    {
+        let values = table
+            .get(key)
+            .map_err(|e| StorageError::TableError(e.to_string()))?;
+        for result in values {
+            let value = result.map_err(|e| StorageError::TableError(e.to_string()))?;
+            ids.push(value.value().to_string());
+        }
     }
     Ok(ids)
 }

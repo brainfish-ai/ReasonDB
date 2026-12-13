@@ -89,6 +89,6 @@ pub use model::{
 pub use query_decomposer::{DecomposedQuery, DomainContext, SubQuery};
 pub use ratelimit::{RateLimitConfig, RateLimitResult, RateLimitStore, RateLimitTier, RateLimiter};
 pub use shard::{ScatterGatherResult, ShardMap, ShardRouter};
-pub use store::{NodeStore, StoreStats};
+pub use store::{open_database, NodeStore, StoreStats};
 pub use text_index::{NodeIndexEntry, TextIndex, TextSearchResult};
 pub use trace::{QueryTrace, QueryTraceSummary};

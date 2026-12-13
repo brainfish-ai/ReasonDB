@@ -3,7 +3,7 @@
 //! Snapshots rate limit bucket state to redb so it survives restarts.
 //! Uses wall-clock timestamps for serialization (Instant is non-serializable).
 
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
 
 use super::{NodeStore, RATE_LIMITS_TABLE};
@@ -72,12 +72,13 @@ impl NodeStore {
             .open_table(RATE_LIMITS_TABLE)
             .map_err(StorageError::from)?;
 
-        match table
+        let owned = table
             .get(client_key)
             .map_err(|e| StorageError::TableError(e.to_string()))?
-        {
-            Some(value) => {
-                let snapshot: RateLimitSnapshot = serde_json::from_slice(value.value())
+            .map(|value| value.value().to_vec());
+        match owned {
+            Some(bytes) => {
+                let snapshot: RateLimitSnapshot = serde_json::from_slice(&bytes)
                     .map_err(|e| ReasonError::Serialization(e.to_string()))?;
                 Ok(Some(snapshot))
             }

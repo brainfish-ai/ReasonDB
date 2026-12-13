@@ -86,8 +86,10 @@ jobs:
           npm install --package-lock-only --ignore-scripts --prefix "$PKGDIR"
           cp "$PKGDIR/package-lock.json" apps/reasondb-client/package-lock.json
 
-      - name: Install Rust stable (for Cargo.lock update)
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.97.1 (for Cargo.lock update)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
 
       - name: Update Cargo.lock
         run: cargo update --workspace --precise ${{ steps.version.outputs.next }} 2>/dev/null || cargo generate-lockfile

@@ -3,9 +3,9 @@
 //! Endpoints:
 //! - `POST /v1/auth/keys` - Create a new API key
 //! - `GET /v1/auth/keys` - List all API keys
-//! - `GET /v1/auth/keys/:id` - Get API key details
-//! - `DELETE /v1/auth/keys/:id` - Revoke an API key
-//! - `POST /v1/auth/keys/:id/rotate` - Rotate an API key
+//! - `GET /v1/auth/keys/{id}` - Get API key details
+//! - `DELETE /v1/auth/keys/{id}` - Revoke an API key
+//! - `POST /v1/auth/keys/{id}/rotate` - Rotate an API key
 
 use axum::{
     extract::{Path, State},

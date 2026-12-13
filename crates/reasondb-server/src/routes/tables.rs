@@ -822,7 +822,7 @@ pub async fn get_column_values<R: ReasoningEngine + Clone + Send + Sync + 'stati
         .map(|(value, count)| ColumnValue { value, count })
         .collect();
 
-    values.sort_by(|a, b| b.count.cmp(&a.count));
+    values.sort_by_key(|b| std::cmp::Reverse(b.count));
 
     // Limit to top 50 values
     values.truncate(50);

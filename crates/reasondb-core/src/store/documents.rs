@@ -3,7 +3,7 @@
 //! Documents are the primary content units in ReasonDB.
 //! Each document MUST belong to a table and can contain hierarchical nodes.
 
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 
 use super::indexes::{index_document_in_txn, unindex_document_in_txn, update_table_count_in_txn};
 use super::migration::deserialize_document;
@@ -53,14 +53,12 @@ impl NodeStore {
             .open_table(DOCUMENTS_TABLE)
             .map_err(StorageError::from)?;
 
-        match table
+        let owned = table
             .get(id)
             .map_err(|e| StorageError::TableError(e.to_string()))?
-        {
-            Some(value) => {
-                let doc = deserialize_document(value.value())?;
-                Ok(Some(doc))
-            }
+            .map(|value| value.value().to_vec());
+        match owned {
+            Some(bytes) => Ok(Some(deserialize_document(&bytes)?)),
             None => Ok(None),
         }
     }

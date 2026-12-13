@@ -36,7 +36,11 @@ bincode = "1.3"
 rmp-serde = "1"
 
 # Storage
-redb = "2.1"
+# redb 5 requires on-disk file format v3. Existing v2 DBs are upgraded in-place via
+# the redb 2.6 bridge (`redb-v2`) before opening with redb 5.
+redb = "5.0"
+# Bridge crate for v2 → v3 file-format migration (`Database::upgrade()`).
+redb-v2 = { package = "redb", version = "=2.6.4" }
 
 # Async runtime
 tokio = { version = "1.35", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
@@ -55,17 +59,19 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 regex = "1.11"
 
 # Full-text search (BM25)
-# Keep 0.22: 0.24+/0.27 introduce breaking schema/API changes; revisit with a dedicated migration.
-tantivy = "0.22"
+# 0.27 remains readable for indices created with 0.22 (format v4+).
+tantivy = "0.27"
 
 # HTTP client (for LLM APIs)
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 url = "2.5"
 
 # LLM Framework (multi-provider support)
-# Stay on 0.6 stable line — 0.48 is currently RC and a large API break.
-rig-core = "0.6"
-schemars = "0.8"
+# Latest stable (0.48 is RC). Requires Rust 1.97.1+ and schemars 1.
+# Depend as `rig` so `use rig::...` resolves; package on crates.io is still rig-core
+# (lib target name is rig_core; Cargo renames via the dependency key).
+rig = { package = "rig-core", version = "0.47.2", default-features = true, features = ["reqwest"] }
+schemars = "1"
 
 # AWS Bedrock (optional; enable with reasondb-core "bedrock" feature)
 aws-config = "1.5"

@@ -6,7 +6,6 @@
 //! - Optional authentication (for public endpoints)
 //! - Path-based permission enforcement when auth is enabled
 
-use async_trait::async_trait;
 use axum::{
     extract::{FromRequestParts, Request, State},
     http::{header, request::Parts, Method, StatusCode},
@@ -330,7 +329,6 @@ pub async fn auth_middleware<
 
 /// `FromRequestParts` impl so handlers can optionally extract an
 /// `AuthenticatedKey` without the middleware (used by auth management routes).
-#[async_trait]
 impl<R> FromRequestParts<Arc<AppState<R>>> for AuthenticatedKey
 where
     R: reasondb_core::llm::ReasoningEngine + Clone + Send + Sync + 'static,

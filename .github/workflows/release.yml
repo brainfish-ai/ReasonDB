@@ -38,9 +38,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.97.1 (MSRV / rig 0.47)
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.97.1
           targets: ${{ matrix.target }}
 
       - uses: swatinem/rust-cache@v2
@@ -137,9 +138,10 @@ jobs:
           cache: npm
           cache-dependency-path: apps/reasondb-client/package-lock.json
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.97.1 (MSRV / rig 0.47)
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.97.1
           targets: ${{ matrix.rust-targets }}
 
       - name: Rust cache
