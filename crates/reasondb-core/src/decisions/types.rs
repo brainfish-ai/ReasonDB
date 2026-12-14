@@ -60,9 +60,9 @@ impl DecisionQuestion {
 
     pub fn name(&self) -> Option<&str> {
         match self {
-            Self::Predicate { name, .. }
-            | Self::Choice { name, .. }
-            | Self::Score { name, .. } => name.as_deref(),
+            Self::Predicate { name, .. } | Self::Choice { name, .. } | Self::Score { name, .. } => {
+                name.as_deref()
+            }
         }
     }
 

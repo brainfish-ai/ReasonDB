@@ -57,10 +57,7 @@ impl DecisionsClient {
     }
 
     pub fn cache_stats(&self) -> DecisionCacheStats {
-        self.cache
-            .as_ref()
-            .map(|c| c.stats())
-            .unwrap_or_default()
+        self.cache.as_ref().map(|c| c.stats()).unwrap_or_default()
     }
 
     pub fn reset_cache_counters(&self) {
@@ -93,12 +90,8 @@ impl DecisionsClient {
         let mut miss_questions: Vec<DecisionQuestion> = Vec::new();
 
         for (i, q) in questions.iter().enumerate() {
-            let key = decision_cache_key(
-                &self.config.model,
-                q.type_name(),
-                q.instructions(),
-                input,
-            );
+            let key =
+                decision_cache_key(&self.config.model, q.type_name(), q.instructions(), input);
             if let Some(cache) = &self.cache {
                 if let Some(ans) = cache.get(&key) {
                     answers[i] = Some(ans);
@@ -118,7 +111,7 @@ impl DecisionsClient {
                     miss_indices.len()
                 )));
             }
-            for (idx, ans) in miss_indices.into_iter().zip(fetched.into_iter()) {
+            for (idx, ans) in miss_indices.into_iter().zip(fetched) {
                 if let Some(cache) = &self.cache {
                     let q = &questions[idx];
                     let key = decision_cache_key(
@@ -161,10 +154,7 @@ impl DecisionsClient {
             content: input.to_string(),
         };
 
-        let url = format!(
-            "{}/decisions",
-            self.config.base_url.trim_end_matches('/')
-        );
+        let url = format!("{}/decisions", self.config.base_url.trim_end_matches('/'));
         let body = DecisionsRequest {
             model: self.config.model.clone(),
             input: DecisionsInput::Messages(vec![developer, user]),
@@ -203,9 +193,8 @@ impl DecisionsClient {
             )));
         }
 
-        let parsed: DecisionsResponse = serde_json::from_slice(&bytes).map_err(|e| {
-            ReasonError::Reasoning(format!("Decisions JSON parse error: {e}"))
-        })?;
+        let parsed: DecisionsResponse = serde_json::from_slice(&bytes)
+            .map_err(|e| ReasonError::Reasoning(format!("Decisions JSON parse error: {e}")))?;
 
         let duration = started.elapsed().as_secs_f64();
         let usage = parsed.usage.unwrap_or_default();
@@ -320,7 +309,9 @@ mod tests {
 
         let req = String::from_utf8(captured.lock().await.clone()).unwrap();
         // reqwest may lower-case header names; accept either form.
-        let has_auth = req.to_ascii_lowercase().contains("authorization: bearer test-key");
+        let has_auth = req
+            .to_ascii_lowercase()
+            .contains("authorization: bearer test-key");
         assert!(
             has_auth,
             "expected Authorization bearer header in request, got:\n{req}"

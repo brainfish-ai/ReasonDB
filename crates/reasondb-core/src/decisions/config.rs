@@ -163,17 +163,13 @@ impl DecisionConfig {
             ),
             cache_enabled: env_bool("REASONDB_DECISION_CACHE", defaults.cache_enabled),
             cache_size: env_usize("REASONDB_DECISION_CACHE_SIZE", defaults.cache_size).max(1),
-            cache_ttl_secs: env_u64(
-                "REASONDB_DECISION_CACHE_TTL_SECS",
-                defaults.cache_ttl_secs,
-            )
-            .max(1),
+            cache_ttl_secs: env_u64("REASONDB_DECISION_CACHE_TTL_SECS", defaults.cache_ttl_secs)
+                .max(1),
             cache_dir: std::env::var("REASONDB_DECISION_CACHE_DIR")
                 .ok()
                 .filter(|p| !p.is_empty()),
             path_cache_enabled: env_bool("REASONDB_PATH_CACHE", defaults.path_cache_enabled),
-            path_cache_size: env_usize("REASONDB_PATH_CACHE_SIZE", defaults.path_cache_size)
-                .max(1),
+            path_cache_size: env_usize("REASONDB_PATH_CACHE_SIZE", defaults.path_cache_size).max(1),
             path_cache_ttl_secs: env_u64(
                 "REASONDB_PATH_CACHE_TTL_SECS",
                 defaults.path_cache_ttl_secs,

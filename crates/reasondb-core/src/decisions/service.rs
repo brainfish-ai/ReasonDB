@@ -45,7 +45,10 @@ impl DecisionsService {
 
     pub fn new(config: DecisionConfig) -> Self {
         let path_cache = if config.path_cache_enabled {
-            Some(PathCache::new(config.path_cache_size, config.path_cache_ttl_secs))
+            Some(PathCache::new(
+                config.path_cache_size,
+                config.path_cache_ttl_secs,
+            ))
         } else {
             None
         };
@@ -154,11 +157,14 @@ impl DecisionsService {
     /// Sufficiency predicate over concatenated passage text.
     pub async fn check_sufficiency(&self, query: &str, passages: &str) -> Result<f32> {
         let input = format!("Query: {query}\n\nPassages:\n{passages}");
-        let questions = vec![DecisionQuestion::predicate("sufficient", SUFFICIENCY_INSTRUCTION)];
+        let questions = vec![DecisionQuestion::predicate(
+            "sufficient",
+            SUFFICIENCY_INSTRUCTION,
+        )];
         let answers = self.client.decide(&input, questions).await?;
-        let ans = answers
-            .first()
-            .ok_or_else(|| crate::error::ReasonError::Reasoning("empty sufficiency answers".into()))?;
+        let ans = answers.first().ok_or_else(|| {
+            crate::error::ReasonError::Reasoning("empty sufficiency answers".into())
+        })?;
         if ans.is_refusal() {
             return Err(crate::error::ReasonError::Reasoning(
                 "Decisions refused sufficiency question".into(),
@@ -173,11 +179,14 @@ impl DecisionsService {
     /// Returns probability that they DO answer (high → skip expansion).
     pub async fn expand_gate(&self, query: &str, passages: &str) -> Result<f32> {
         let input = format!("Query: {query}\n\nRetrieved passages:\n{passages}");
-        let questions = vec![DecisionQuestion::predicate("answers", EXPAND_GATE_INSTRUCTION)];
+        let questions = vec![DecisionQuestion::predicate(
+            "answers",
+            EXPAND_GATE_INSTRUCTION,
+        )];
         let answers = self.client.decide(&input, questions).await?;
-        let ans = answers
-            .first()
-            .ok_or_else(|| crate::error::ReasonError::Reasoning("empty expand-gate answers".into()))?;
+        let ans = answers.first().ok_or_else(|| {
+            crate::error::ReasonError::Reasoning("empty expand-gate answers".into())
+        })?;
         if ans.is_refusal() {
             return Err(crate::error::ReasonError::Reasoning(
                 "Decisions refused expand-gate question".into(),
@@ -198,9 +207,7 @@ impl DecisionsService {
         let this = self.clone();
         map_with_concurrency(groups, concurrency, move |(query, ctx, cands, max_sel)| {
             let this = this.clone();
-            async move {
-                this.decide_traversal(&query, &ctx, &cands, max_sel).await
-            }
+            async move { this.decide_traversal(&query, &ctx, &cands, max_sel).await }
         })
         .await
     }

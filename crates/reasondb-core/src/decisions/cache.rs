@@ -112,7 +112,9 @@ impl DecisionCache {
     }
 
     fn disk_path(&self, key: &str) -> Option<PathBuf> {
-        self.disk_dir.as_ref().map(|d| d.join(format!("{key}.json")))
+        self.disk_dir
+            .as_ref()
+            .map(|d| d.join(format!("{key}.json")))
     }
 
     fn load_disk(&self, key: &str) -> Option<DecisionAnswer> {
@@ -121,12 +123,7 @@ impl DecisionCache {
         let bytes = fs::read(&path).ok()?;
         let entry: DiskEntry = serde_json::from_slice(&bytes).ok()?;
         let written = UNIX_EPOCH + Duration::from_secs(entry.written_at);
-        if SystemTime::now()
-            .duration_since(written)
-            .ok()?
-            .as_secs()
-            > self.ttl.as_secs()
-        {
+        if SystemTime::now().duration_since(written).ok()?.as_secs() > self.ttl.as_secs() {
             let _ = fs::remove_file(&path);
             return None;
         }

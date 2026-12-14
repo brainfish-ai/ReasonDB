@@ -27,8 +27,8 @@ use crate::rql::ast::Query;
 use crate::store::NodeStore;
 use crate::text_index::TextIndex;
 use crate::trace::{
-    BeamDocumentTrace, BeamReasoningStep, BeamReasoningTrace, Bm25SelectionTrace,
-    DecisionsTrace, DecompositionTrace, DomainContextTrace, ExpansionTrace, FinalResultTrace,
+    BeamDocumentTrace, BeamReasoningStep, BeamReasoningTrace, Bm25SelectionTrace, DecisionsTrace,
+    DecompositionTrace, DomainContextTrace, ExpansionTrace, FinalResultTrace,
     LeafVerificationTrace, LlmRankingTrace, LlmUsageTrace, QueryTrace, RerankCascadeTrace,
     StageTimings, StructuralFilterTrace, SubQueryTrace, SufficiencyTrace, TreeGrepScoreTrace,
 };
@@ -197,7 +197,6 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     // Step 0b: When evidence is weak, ask the LLM for domain paraphrases.
     // A 15-second timeout bounds cold-path latency.
     // ---------------------------------------------------------------
-
 
     let table = store.get_table(&table_id).ok().flatten();
     let domain_context: Option<DomainContext> = table.as_ref().map(|t| {
@@ -777,9 +776,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         let mut sufficient =
             !all_matches.is_empty() && clearly_sufficient(best_confidence, None, &retrieval_cfg);
 
-        let decisions_sufficiency = decisions
-            .as_ref()
-            .is_some_and(|d| d.config().sufficiency);
+        let decisions_sufficiency = decisions.as_ref().is_some_and(|d| d.config().sufficiency);
         if decisions_sufficiency && !sufficient {
             if let Some(svc) = decisions.as_ref() {
                 let passages: String = all_matches
@@ -808,7 +805,9 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
                     }
                     Err(_) => {
                         decisions_fallback = true;
-                        tracing::warn!("Decisions sufficiency timed out — using confidence heuristic");
+                        tracing::warn!(
+                            "Decisions sufficiency timed out — using confidence heuristic"
+                        );
                     }
                 }
                 stage_timings.decisions_ms = stage_timings

@@ -7,11 +7,7 @@ use tokio::sync::Semaphore;
 
 /// Run async work over `items` with at most `concurrency` in flight.
 /// Results are returned in the same order as `items` (index-aligned).
-pub async fn map_with_concurrency<T, R, F, Fut>(
-    items: Vec<T>,
-    concurrency: usize,
-    f: F,
-) -> Vec<R>
+pub async fn map_with_concurrency<T, R, F, Fut>(items: Vec<T>, concurrency: usize, f: F) -> Vec<R>
 where
     T: Send + 'static,
     R: Send + 'static,
@@ -50,7 +46,7 @@ where
         }
     }
 
-    slotted.into_iter().filter_map(|x| x).collect()
+    slotted.into_iter().flatten().collect()
 }
 
 #[cfg(test)]
@@ -87,7 +83,6 @@ mod tests {
                 max_seen.fetch_max(cur, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 inflight.fetch_sub(1, Ordering::SeqCst);
-                ()
             }
         })
         .await;
