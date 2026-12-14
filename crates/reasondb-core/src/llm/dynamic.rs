@@ -10,8 +10,9 @@ use arc_swap::ArcSwap;
 use async_trait::async_trait;
 
 use super::{
-    ChunkGroupResult, DocumentRanking, DocumentSummary, NodeSummary, ReasoningEngine,
-    SummarizationContext, TraversalDecision, UsageTracker, VerificationResult,
+    ChunkGroupResult, DocumentRanking, DocumentSummary, GapAliasesItem, GapQuestionsItem,
+    NodeSummary, ReasoningEngine, SummarizationContext, TraversalDecision, UsageTracker,
+    VerificationResult,
 };
 use crate::error::Result;
 use crate::llm::config::{LlmModelConfig, LlmSettings};
@@ -221,6 +222,23 @@ impl ReasoningEngine for DynamicReasoner {
         self.ingestion()
             .extract_domain_vocab(document_summary, existing_vocab)
             .await
+    }
+
+    async fn generate_gap_questions(
+        &self,
+        sections: &[(String, String, String)],
+        questions_per_node: usize,
+    ) -> Result<Vec<GapQuestionsItem>> {
+        self.ingestion()
+            .generate_gap_questions(sections, questions_per_node)
+            .await
+    }
+
+    async fn generate_gap_aliases(
+        &self,
+        gaps: &[(String, String, String, String)],
+    ) -> Result<Vec<GapAliasesItem>> {
+        self.ingestion().generate_gap_aliases(gaps).await
     }
 
     async fn chunk_document(

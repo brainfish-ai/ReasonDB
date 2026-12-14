@@ -499,6 +499,22 @@ async fn process_job<R: ReasoningEngine + Clone + Send + Sync + 'static>(
             .resume_summarization(doc_id, state.store.clone())
             .await
             .map_err(|e| e.to_string())?;
+
+        index_document_nodes(
+            &state.text_index,
+            &state.store,
+            &result.document.id,
+            &result.document.table_id,
+            &result.document.tags,
+        )?;
+        maybe_mine_gap_aliases(
+            state,
+            &result.document.id,
+            &result.document.table_id,
+            &result.document.tags,
+        )
+        .await?;
+
         return Ok(IngestResponse {
             document_id: result.document.id,
             title: result.document.title,
@@ -650,6 +666,13 @@ async fn process_job<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         &result.document.table_id,
         &result.document.tags,
     )?;
+    maybe_mine_gap_aliases(
+        state,
+        &result.document.id,
+        &result.document.table_id,
+        &result.document.tags,
+    )
+    .await?;
 
     Ok(IngestResponse {
         document_id: result.document.id.clone(),
@@ -658,6 +681,50 @@ async fn process_job<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         max_depth: result.document.max_depth as usize,
         stats: result.stats.into(),
     })
+}
+
+async fn maybe_mine_gap_aliases<R: ReasoningEngine + Clone + Send + Sync + 'static>(
+    state: &Arc<AppState<R>>,
+    document_id: &str,
+    table_id: &str,
+    tags: &[String],
+) -> Result<(), String> {
+    let cfg = reasondb_core::ReasonRetrievalConfig::from_env();
+    if !cfg.gap_aliases {
+        return Ok(());
+    }
+
+    let stats = reasondb_core::mine_gap_aliases(
+        &state.store,
+        &state.text_index,
+        state.reasoner.as_ref(),
+        document_id,
+        table_id,
+        tags,
+        &cfg,
+    )
+    .await
+    .map_err(|e| format!("Gap alias mining failed: {e}"))?;
+
+    crate::metrics::record_gap_alias_stats(
+        stats.questions_generated as u64,
+        stats.gaps_found as u64,
+        stats.aliases_added as u64,
+    );
+
+    if stats.aliases_added > 0 {
+        state.query_cache.invalidate_table(table_id);
+    }
+
+    info!(
+        document_id,
+        questions = stats.questions_generated,
+        gaps = stats.gaps_found,
+        aliases = stats.aliases_added,
+        "gap-driven alias mining finished"
+    );
+
+    Ok(())
 }
 
 fn index_document_nodes(

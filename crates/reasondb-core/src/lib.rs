@@ -49,6 +49,7 @@ pub mod cache;
 pub mod cluster;
 pub mod engine;
 pub mod error;
+pub mod gap_alias;
 pub mod llm;
 pub mod model;
 pub mod query_decomposer;
@@ -80,6 +81,7 @@ pub use cluster::{
 };
 pub use engine::{SearchConfig, SearchEngine, SearchResult};
 pub use error::{ReasonDBError, ReasonError, Result};
+pub use gap_alias::{merge_alias_strings, mine_gap_aliases, GapAliasStats};
 pub use llm::{
     DynamicReasoner, LLMProvider, LlmCallKind, LlmCallRecord, LlmModelConfig, LlmOptions,
     LlmSettings, LlmUsageAggregate, MockReasoner, PriceTable, Reasoner, ReasoningEngine,

@@ -32,6 +32,9 @@
 #   INGEST_CACHE_DIR    per-model ingested DB cache (default /workspace/reasondb-bench-ingest-cache).
 #                       Every fresh ingest is saved here as <model>/{reasondb.redb,ingest.json}.
 #                       Set SAVE_INGEST=0 to disable saving.
+#   CELLS              space-separated cells: old|new : cascade(true|false) [:gap]
+#                       Example: CELLS="new:false:gap" enables REASONDB_GAP_ALIASES=1 for that cell.
+#                       Gap cells use a separate ingest cache suffix so aliases do not collide.
 #
 # The insurance harness always sends nocache=true so p50/p95 are not inflated by
 # query-cache hits. Fresh server processes per cell already start with an empty cache.
@@ -82,11 +85,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# start_server MODEL CASCADE [keep]: "keep" reuses the DB already in $DB_DIR/data instead of wiping it.
+# start_server MODEL CASCADE GAP [keep]: "keep" reuses the DB already in $DB_DIR/data instead of wiping it.
+# GAP is 0/1 and controls REASONDB_GAP_ALIASES for that server process.
 start_server() {
   local model="$1"
   local cascade="$2"
-  local keep="${3:-}"
+  local gap="${3:-0}"
+  local keep="${4:-}"
   cleanup || true
   if [[ "$keep" != "keep" ]]; then
     rm -rf "$DB_DIR/data"
@@ -101,6 +106,7 @@ start_server() {
   REASONDB_MODEL="$model" \
   REASONDB_CHUNK_STRATEGY=markdown_aware \
   REASONDB_RERANK_CASCADE="$cascade" \
+  REASONDB_GAP_ALIASES="$gap" \
   REASONDB_RATE_LIMIT_RPM=100000 \
   REASONDB_RATE_LIMIT_RPH=1000000 \
   REASONDB_RATE_LIMIT_BURST=10000 \
@@ -108,7 +114,7 @@ start_server() {
   ./target/release/reasondb serve \
     --host 127.0.0.1 --port "$PORT" \
     --db-path "$DB_DIR/data/reasondb.redb" \
-    >"$DB_DIR/server-${model//\//_}-cascade$cascade.log" 2>&1 &
+    >"$DB_DIR/server-${model//\//_}-cascade${cascade}-gap${gap}.log" 2>&1 &
   SERVER_PID=$!
 
   for _ in $(seq 1 60); do
@@ -117,7 +123,7 @@ start_server() {
     fi
     sleep 0.5
   done
-  echo "ERROR: server failed to start; see $DB_DIR/server-${model//\//_}-cascade$cascade.log" >&2
+  echo "ERROR: server failed to start; see $DB_DIR/server-${model//\//_}-cascade${cascade}-gap${gap}.log" >&2
   exit 1
 }
 
@@ -129,7 +135,12 @@ HELPER="$ROOT/scripts/bench_llm_gateway_helper.py"
 run_one() {
   local model="$1"
   local cascade="$2"
-  local tag="model-$(echo "$model" | tr '/' '_')-cascade-${cascade}"
+  local gap="${3:-0}"
+  local gap_tag=""
+  if [[ "$gap" == "1" ]]; then
+    gap_tag="-gap"
+  fi
+  local tag="model-$(echo "$model" | tr '/' '_')-cascade-${cascade}${gap_tag}"
   local json_out="$OUT_DIR/insurance-$TS-$tag.json"
   local ing_out="$DB_DIR/ingest-$TS-$tag.json"
   local m1="$DB_DIR/m1-$tag.json" m2="$DB_DIR/m2-$tag.json"
@@ -137,25 +148,30 @@ run_one() {
 
   # Cumulative spend cap: skip a cell that could exceed the cap, assuming it costs as much as the priciest cell so far.
   if [[ -n "$SPEND_CAP_USD" ]] && python3 -c "import sys; sys.exit(0 if float('$SPENT') + float('$MAX_CELL') > float('$SPEND_CAP_USD') else 1)"; then
-    echo "SPEND CAP: spent=$SPENT + max_cell=$MAX_CELL > cap=$SPEND_CAP_USD; skipping $model cascade=$cascade" >&2
+    echo "SPEND CAP: spent=$SPENT + max_cell=$MAX_CELL > cap=$SPEND_CAP_USD; skipping $model cascade=$cascade gap=$gap" >&2
     return 0
   fi
 
-  echo "==> Matrix cell: model=$model cascade=$cascade"
-  local cache="$INGEST_CACHE_DIR/$(echo "$model" | tr '/' '_')"
+  echo "==> Matrix cell: model=$model cascade=$cascade gap_aliases=$gap"
+  # Separate cache key when gap mining is on (DB contents differ).
+  local cache="$INGEST_CACHE_DIR/$(echo "$model" | tr '/' '_')${gap_tag}"
   local reused=0
   local ing_metrics=""
   if [[ "${SKIP_INGEST:-0}" == "1" && -f "$cache/reasondb.redb" && -f "$cache/ingest.json" ]]; then
-    echo "==> Reusing cached ingest for $model from $cache"
+    echo "==> Reusing cached ingest for $model gap=$gap from $cache"
     cleanup || true
     rm -rf "$DB_DIR/data"
     mkdir -p "$DB_DIR/data"
     cp "$cache/reasondb.redb" "$DB_DIR/data/reasondb.redb"
     cp "$cache/ingest.json" "$ing_out"
-    start_server "$model" "$cascade" keep
+    if [[ -f "$cache/ingest_metrics.json" ]]; then
+      ing_metrics="$DB_DIR/mi-$tag.json"
+      cp "$cache/ingest_metrics.json" "$ing_metrics"
+    fi
+    start_server "$model" "$cascade" "$gap" keep
     reused=1
   else
-    start_server "$model" "$cascade"
+    start_server "$model" "$cascade" "$gap"
     python3 "$HELPER" ingest "$BASE_URL" "$TABLE" "$ROOT/tutorials/data/insurance" markdown_aware true >"$ing_out"
     if [[ "${SAVE_INGEST:-1}" == "1" ]]; then
       # Snapshot ingest-phase LLM usage first: restarting the server resets its /metrics counters.
@@ -166,7 +182,8 @@ run_one() {
       mkdir -p "$cache"
       cp "$DB_DIR/data/reasondb.redb" "$cache/reasondb.redb"
       cp "$ing_out" "$cache/ingest.json"
-      start_server "$model" "$cascade" keep
+      cp "$ing_metrics" "$cache/ingest_metrics.json"
+      start_server "$model" "$cascade" "$gap" keep
     fi
   fi
   local tid
@@ -200,7 +217,7 @@ run_one() {
   set -e
   python3 "$HELPER" metrics "$BASE_URL" >"$m2"
   local cell_cost
-  cell_cost="$(python3 "$HELPER" cell "$json_out" "$ing_out" "$m1" "$m2" "$model" "$cascade" "$cell_out" "$reused" "$ing_metrics")"
+  cell_cost="$(python3 "$HELPER" cell "$json_out" "$ing_out" "$m1" "$m2" "$model" "$cascade" "$cell_out" "$reused" "$ing_metrics" "$gap")"
   CELL_FILES+=("$cell_out")
   SPENT="$(python3 -c "print(float('$SPENT') + float('$cell_cost'))")"
   MAX_CELL="$(python3 -c "print(max(float('$MAX_CELL'), float('$cell_cost')))")"
@@ -209,6 +226,7 @@ run_one() {
 
 # CELLS selects matrix cells (default: all four). PRIOR_CELLS is a space-separated list of
 # *.cell.json files from an earlier run that are merged into the summary and counted toward the spend cap.
+# Cell grammar: old|new : cascade(true|false) [:gap]
 CELLS="${CELLS:-old:false new:false new:true old:true}"
 for pc in ${PRIOR_CELLS:-}; do
   CELL_FILES+=("$pc")
@@ -217,12 +235,17 @@ for pc in ${PRIOR_CELLS:-}; do
   MAX_CELL="$(python3 -c "print(max(float('$MAX_CELL'), float('$pc_cost')))")"
 done
 for cell in $CELLS; do
-  case "${cell%%:*}" in
+  IFS=':' read -r which cascade gap_flag <<<"$cell"
+  case "$which" in
     old) m="$MODEL_OLD" ;;
     new) m="$MODEL_NEW" ;;
     *) echo "bad cell $cell" >&2; exit 2 ;;
   esac
-  run_one "$m" "${cell##*:}"
+  gap=0
+  if [[ "${gap_flag:-}" == "gap" ]]; then
+    gap=1
+  fi
+  run_one "$m" "$cascade" "$gap"
 done
 
 python3 "$HELPER" summary "$SUMMARY" "$TS" "$CASE_LIMIT" "$SPEND_CAP_USD" "${CELL_FILES[@]}"
