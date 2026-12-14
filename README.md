@@ -104,42 +104,31 @@ ReasonDB solves this by letting the LLM **reason through** your documents - not 
 
 <h2>Benchmarks</h2>
 
-Insurance REASON quality/cost on the Vercel AI Gateway (4 policy docs → **1,927** summarized nodes). Historical numbers below used the **12**-case legacy subset; the default harness now loads a **68**-case reviewable eval (`tutorials/data/insurance/eval/`) with gold section labels, abstention cases, and optional LLM-judge. Costs are **Gateway list prices** (no cache discount). Pass rate is the harness term-match bar (≥50% expected terms), not a human judgment. Benchmark REASON requests send `nocache: true` so latency is not inflated by query-cache hits (fresh matrix cells already start with an empty cache; the gpt-4o p50 of **0.94 s** in the table below is therefore not explained by cache hits within a cell).
+Insurance REASON quality/cost on the Vercel AI Gateway (4 policy docs → **1,927** summarized nodes). Eval: **68** cases (`tutorials/data/insurance/eval/insurance_reason_eval.json` — 12 legacy, 14 paraphrase, 9 abstain, 33 domain). Default LLM: **`openai/gpt-6-luna`** via Gateway. Current defaults (post [PR #58](https://github.com/brainfish-ai/ReasonDB/pull/58)): weak-evidence query expansion **ON**, ingest summary aliases **ON**, sufficiency check **OFF** (opt-in), cascade **off**, local reranker **bge-reranker-v2-m3 INT8** available. Costs are Gateway **list prices**. Pass rate is the harness term-match bar (≥50% expected terms), not a human judgment. REASON benches send `nocache: true`.
 
-### Default model: `gpt-6-luna` vs `gpt-4o` (cascade off)
+### Headline: baseline vs current defaults (68 cases)
 
-| Model | Pass | Query cost (12 cases) | Query p50 | Ingest cost (1,927 nodes) |
-|---|---|---|---|---|
-| `openai/gpt-6-luna` (default) | **11/12** | **$0.0206** | 4.50 s | **~$0.24** |
-| `openai/gpt-4o` (legacy) | **11/12** | $0.3150 | 0.94 s | ~$2.98 |
+| Config | Pass | Term recall | Gold@5 | Judge | Paraphrase | Abstain | Domain | Legacy | LLM calls | Query cost | p50 / p95 | Ingest |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Baseline (PR #58 features off) | 57/68 | 79% | 63% | 38% | 8/14 | 8/9 | — | 11/12 | 434 | $0.206 | 5.2 / 8.3 s | $0.240 |
+| **Current defaults** (expand + aliases; sufficiency off) | **63/68** | **86.9%** | **73.0%** | **47%** | **13/14** | 7/9 | **32/33** | 11/12 | 501 | $0.221 | 7.5 / 11.0 s | $0.262 |
 
-Same accuracy; luna is about **15×** cheaper on query and about **12×** cheaper on ingest, with higher latency (4.50 s vs 0.94 s p50). Source: [`RESULTS-llm-gateway-20261213T222359Z.md`](./benches/results/RESULTS-llm-gateway-20261213T222359Z.md) (also merged into later matrix files).
-
-### Optional local reranker cascade (off by default)
-
-`REASONDB_RERANK_CASCADE` can score BM25 candidates with a local cross-encoder before LLM verify. Default model is **BAAI/bge-reranker-v2-m3 INT8** (~571 MB download; ~1.46 GB RSS after score; p50 **637.9 ms** for 60 candidates on CPU). Cascade confidence defaults to threshold **6.5** for v2-m3 (raw logits; calibrated on this corpus).
-
-With that calibrated setup, cascade-on does **not** beat cascade-off on a CPU-only host: escalation returns to ~50–73%, query p50 rises to ~10 s, and gpt-4o cascade-on costs more than cascade-off ($0.3789 vs $0.3150). Keep cascade off unless you have GPU / a better accept policy. Sources: [`RESULTS-llm-gateway-20261213T233921Z.md`](./benches/results/RESULTS-llm-gateway-20261213T233921Z.md), [`RERANK-calibration-v2m3.md`](./benches/results/RERANK-calibration-v2m3.md), [`RESULTS-rerank-cpu-probe.md`](./benches/results/RESULTS-rerank-cpu-probe.md).
+Sources: [`pr58-recall-eval-2026-12-14.json`](./benches/results/pr58-recall-eval-2026-12-14.json) (baseline), [`current-defaults-2026-12-14/`](./benches/results/current-defaults-2026-12-14/) (defaults; commit `1482e20` cell A). Single run per cell — 1–2 case differences are noise; judge noise about ±6 points. Legacy case **#5** fails in all configs (expected term `dangerous` is not in the corpus; wording is “occupation, sport or pastime”).
 
 ### Reproduce
 
 ```bash
-# LLM quality/cost matrix (needs AI_GATEWAY_API_KEY)
 export AI_GATEWAY_API_KEY=...
-./scripts/bench_llm_gateway.sh
+JUDGE=1 ./scripts/bench_llm_gateway.sh
 
-# Optional: legacy 12-case subset, spend cap, or LLM judge
-LEGACY_ONLY=1 CASE_LIMIT=12 ./scripts/bench_llm_gateway.sh
-JUDGE=1 CASE_LIMIT=20 SPEND_CAP_USD=2.00 ./scripts/bench_llm_gateway.sh
+# Reuse a prior ingest DB across cells
+SKIP_INGEST=1 INGEST_CACHE_DIR=/path/to/cache JUDGE=1 ./scripts/bench_llm_gateway.sh
 
 # Non-LLM Criterion + HTTP suite (no API key)
 ./scripts/run_benchmarks.sh
-# or: make bench / make bench-http / make bench-all
 ```
 
-REASON retrieval knobs (expansion on weak BM25 evidence, opt-in sufficiency/abstain, ingest aliases) are documented in [`docs/guides/configuration.mdx`](./docs/guides/configuration.mdx) (`REASONDB_QUERY_EXPAND`, `REASONDB_SUFFICIENCY_*`, `REASONDB_INGEST_ALIASES`, …). Sufficiency check/retry are off by default pending threshold recalibration.
-
-Full methodology, historical runs, and calibration notes: [`docs/benchmarks.md`](./docs/benchmarks.md).
+Config knobs: [`docs/guides/configuration.mdx`](./docs/guides/configuration.mdx). Ablations, cascade calibration, and historical 12-case numbers: [`docs/benchmarks.md`](./docs/benchmarks.md).
 
 ### Insurance Policy Analyser — Live Demo
 
@@ -278,7 +267,7 @@ Built-in defaults (override with `REASONDB_MODEL`):
 | `REASONDB_LLM_PROVIDER` | `openai`, `anthropic`, `gemini`, `cohere`, `glm`, `kimi`, `ollama`, `vertex`, `bedrock`, or **`gateway`** |
 | `REASONDB_LLM_API_KEY` | API key for most providers |
 | `AI_GATEWAY_API_KEY` | Preferred key for `gateway` (then `VERCEL_TEAM_TOKEN`, then `REASONDB_LLM_API_KEY`) |
-| `REASONDB_MODEL` | Optional model override (Gateway uses provider-prefixed ids, e.g. `openai/gpt-4o`) |
+| `REASONDB_MODEL` | Optional model override (Gateway uses provider-prefixed ids, e.g. `openai/gpt-6-luna`) |
 | `REASONDB_CHUNK_STRATEGY` | Ingest chunking; default **`markdown_aware`** (`agentic` is opt-in) |
 
 Example with Vercel AI Gateway:
