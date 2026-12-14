@@ -72,6 +72,10 @@ pub(crate) struct VerificationResultRaw {
     pub is_relevant: bool,
     /// Relevance score from 1 (not relevant at all) to 10 (perfect, comprehensive answer)
     pub relevance_score: u8,
+    /// Whether the content alone is sufficient to answer the query without further retrieval.
+    /// Optional for backward compatibility with older prompts / mocks.
+    #[serde(default)]
+    pub is_sufficient: Option<bool>,
 }
 
 /// Result of verifying if a leaf node is relevant to the query.
@@ -81,14 +85,22 @@ pub struct VerificationResult {
     pub is_relevant: bool,
     /// Confidence score (0.0 - 1.0), derived from the LLM's 1-10 rating
     pub confidence: f32,
+    /// Whether the evidence is sufficient to answer (Sufficient Context / SIM-RAG style).
+    /// `None` means the verifier did not emit an explicit flag; callers may infer from confidence.
+    pub is_sufficient: Option<bool>,
 }
 
 impl From<VerificationResultRaw> for VerificationResult {
     fn from(raw: VerificationResultRaw) -> Self {
         let clamped = raw.relevance_score.clamp(1, 10);
+        let confidence = clamped as f32 / 10.0;
+        // Infer sufficiency from the rubric when the model omits the field:
+        // 8+ is a strong/complete answer; 6–7 is partial.
+        let is_sufficient = raw.is_sufficient.or(Some(clamped >= 8));
         Self {
             is_relevant: raw.is_relevant,
-            confidence: clamped as f32 / 10.0,
+            confidence,
+            is_sufficient,
         }
     }
 }
@@ -143,6 +155,19 @@ pub struct BatchSummaryItem {
     /// Empty array if no explicit references are present.
     #[serde(default)]
     pub references: Vec<String>,
+    /// Alternative phrasings / lay synonyms for concepts in this section.
+    /// Indexed into BM25 alongside the summary (no extra LLM call).
+    /// Empty when the model omits them or aliases are disabled.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+/// Structured summary result including optional aliases for BM25 enrichment.
+#[derive(Debug, Clone, Default)]
+pub struct SummaryWithMeta {
+    pub summary: String,
+    pub references: Vec<String>,
+    pub aliases: Vec<String>,
 }
 
 /// Wrapper for batch summarization results (structured output extraction)
@@ -368,17 +393,26 @@ pub trait ReasoningEngine: Send + Sync {
     ///
     /// # Returns
     ///
-    /// `Vec<(node_id, summary, referenced_title_strings)>`
+    /// `Vec<(node_id, SummaryWithMeta)>` — summary plus optional cross-refs and aliases.
     ///
-    /// Default implementation falls back to `summarize_batch` with empty refs.
+    /// Default implementation falls back to `summarize_batch` with empty refs/aliases.
     async fn summarize_batch_with_refs(
         &self,
         items: &[(String, String, SummarizationContext)],
-    ) -> Result<Vec<(String, String, Vec<String>)>> {
+    ) -> Result<Vec<(String, SummaryWithMeta)>> {
         let summaries = self.summarize_batch(items).await?;
         Ok(summaries
             .into_iter()
-            .map(|(id, s)| (id, s, vec![]))
+            .map(|(id, s)| {
+                (
+                    id,
+                    SummaryWithMeta {
+                        summary: s,
+                        references: vec![],
+                        aliases: vec![],
+                    },
+                )
+            })
             .collect())
     }
 
@@ -601,5 +635,46 @@ mod tests {
         let config = ReasoningConfig::default();
         assert_eq!(config.beam_width, 3);
         assert_eq!(config.min_confidence, 0.3);
+    }
+
+    #[test]
+    fn verification_infers_sufficiency_from_score() {
+        let high: VerificationResult = VerificationResultRaw {
+            is_relevant: true,
+            relevance_score: 9,
+            is_sufficient: None,
+        }
+        .into();
+        assert_eq!(high.is_sufficient, Some(true));
+        assert!((high.confidence - 0.9).abs() < f32::EPSILON);
+
+        let partial: VerificationResult = VerificationResultRaw {
+            is_relevant: true,
+            relevance_score: 6,
+            is_sufficient: None,
+        }
+        .into();
+        assert_eq!(partial.is_sufficient, Some(false));
+    }
+
+    #[test]
+    fn batch_summary_item_aliases_default_empty() {
+        let raw = r#"{"node_id":"n1","summary":"covers waiting periods"}"#;
+        let item: BatchSummaryItem = serde_json::from_str(raw).unwrap();
+        assert!(item.aliases.is_empty());
+        assert!(item.references.is_empty());
+    }
+
+    #[test]
+    fn batch_summary_item_parses_aliases() {
+        let raw = r#"{
+            "node_id":"n1",
+            "summary":"occupation pastime exclusions",
+            "aliases":["dangerous activity","extreme sport"],
+            "references":["Section 8"]
+        }"#;
+        let item: BatchSummaryItem = serde_json::from_str(raw).unwrap();
+        assert_eq!(item.aliases.len(), 2);
+        assert_eq!(item.references, vec!["Section 8".to_string()]);
     }
 }

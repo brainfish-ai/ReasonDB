@@ -673,15 +673,25 @@ fn index_document_nodes(
 
     // Collect all indexable nodes first, then add them in a single write-lock
     // acquisition instead of lock/unlock per node.
-    // Enrich BM25 text with section title + summary next to body (cheap; no schema change).
+    // Enrich BM25 text with section title + summary + aliases next to body
+    // (aliases live in metadata.attributes; older DBs simply omit them).
     let enriched: Vec<(String, String, String)> = nodes
         .iter()
         .filter_map(|node| {
             let content = node.content.as_ref()?.as_str();
-            let text = if node.summary.is_empty() {
-                format!("{}\n{}", node.title, content)
-            } else {
-                format!("{}\n{}\n{}", node.title, node.summary, content)
+            let aliases = node
+                .metadata
+                .attributes
+                .get(reasondb_core::ALIASES_ATTR_KEY)
+                .map(|s| s.as_str())
+                .unwrap_or("");
+            let text = match (node.summary.is_empty(), aliases.is_empty()) {
+                (true, true) => format!("{}\n{}", node.title, content),
+                (false, true) => format!("{}\n{}\n{}", node.title, node.summary, content),
+                (true, false) => format!("{}\n{}\n{}", node.title, aliases, content),
+                (false, false) => {
+                    format!("{}\n{}\n{}\n{}", node.title, node.summary, aliases, content)
+                }
             };
             Some((node.id.clone(), node.title.clone(), text))
         })

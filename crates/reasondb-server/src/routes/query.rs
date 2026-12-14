@@ -36,6 +36,10 @@ pub struct QueryRequest {
     /// Optional timeout in milliseconds
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+
+    /// When true, skip the REASON query-result cache (benchmarks / debugging).
+    #[serde(default)]
+    pub nocache: bool,
 }
 
 /// Query response
@@ -61,6 +65,14 @@ pub struct QueryResponse {
     /// Trace ID for this query (set for REASON queries; use GET /tables/{id}/traces/{trace_id})
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
+
+    /// True when REASON abstained due to insufficient evidence
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub abstained: bool,
+
+    /// Reason for abstention / low confidence (when abstained)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abstain_reason: Option<String>,
 }
 
 /// Aggregate result in query response
@@ -264,6 +276,8 @@ impl From<QueryResult> for QueryResponse {
                 indexes_used: p.indexes_used,
             }),
             trace_id: r.trace_id,
+            abstained: r.abstained,
+            abstain_reason: r.abstain_reason,
         }
     }
 }
@@ -450,7 +464,7 @@ pub async fn execute_query<R: ReasoningEngine + Send + Sync + 'static>(
             Ok(Json(StatementResponse::Mutation(result.into())))
         }
         Statement::Select(ref query) => {
-            let result = execute_select_query(query, &state).await?;
+            let result = execute_select_query(query, &state, request.nocache).await?;
             let response = apply_projection(result.into(), &query.select);
             Ok(Json(StatementResponse::Query(response)))
         }
@@ -461,6 +475,7 @@ pub async fn execute_query<R: ReasoningEngine + Send + Sync + 'static>(
 async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
     query: &Query,
     state: &Arc<AppState<R>>,
+    nocache: bool,
 ) -> Result<QueryResult, ApiError> {
     use reasondb_core::cache::{CachedMatch, CachedQueryResult};
     use std::time::Instant;
@@ -476,11 +491,15 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
             ));
         }
 
-        // Check cache first for REASON queries
-        if let Some(cached) = state
-            .query_cache
-            .get(&reason_clause.query, &query.from.table)
-        {
+        // Check cache first for REASON queries (unless nocache=true).
+        let cached = if nocache {
+            None
+        } else {
+            state
+                .query_cache
+                .get(&reason_clause.query, &query.from.table)
+        };
+        if let Some(cached) = cached {
             tracing::info!(
                 "Cache HIT for query '{}' - saved {} LLM calls",
                 reason_clause.query,
@@ -537,6 +556,8 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
                 aggregates: None,
                 explain: None,
                 trace_id: cached.trace_id.clone(),
+                abstained: false,
+                abstain_reason: None,
             })
         } else {
             let result = state
@@ -579,23 +600,27 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
                 })
                 .collect();
 
-            let cache_entry = CachedQueryResult {
-                query: reason_clause.query.clone(),
-                table_id: query.from.table.clone(),
-                matches: cached_matches,
-                cached_at: Instant::now(),
-                llm_calls_saved: result.stats.llm_calls,
-                trace_id: result.trace_id.clone(),
-            };
+            if !nocache {
+                let cache_entry = CachedQueryResult {
+                    query: reason_clause.query.clone(),
+                    table_id: query.from.table.clone(),
+                    matches: cached_matches,
+                    cached_at: Instant::now(),
+                    llm_calls_saved: result.stats.llm_calls,
+                    trace_id: result.trace_id.clone(),
+                };
 
-            state
-                .query_cache
-                .insert(&reason_clause.query, &query.from.table, cache_entry);
-            tracing::info!(
-                "Cache MISS for query '{}' - cached {} results",
-                reason_clause.query,
-                result.documents.len()
-            );
+                state
+                    .query_cache
+                    .insert(&reason_clause.query, &query.from.table, cache_entry);
+                tracing::info!(
+                    "Cache MISS for query '{}' - cached {} results",
+                    reason_clause.query,
+                    result.documents.len()
+                );
+            } else {
+                tracing::info!("Cache bypass (nocache) for query '{}'", reason_clause.query);
+            }
 
             Ok(result)
         }
@@ -681,11 +706,15 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
             return Ok(sse_with_keepalive(stream));
         }
 
-        // Check cache first
-        if let Some(cached) = state
-            .query_cache
-            .get(&reason_clause.query, &query.from.table)
-        {
+        // Check cache first (unless nocache=true)
+        let cached = if request.nocache {
+            None
+        } else {
+            state
+                .query_cache
+                .get(&reason_clause.query, &query.from.table)
+        };
+        if let Some(cached) = cached {
             tracing::info!(
                 "Cache HIT for streaming query '{}' - saved {} LLM calls",
                 reason_clause.query,
@@ -740,6 +769,8 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
                 aggregates: None,
                 explain: None,
                 trace_id: cached.trace_id.clone(),
+                abstained: false,
+                abstain_reason: None,
             };
             let response = apply_projection(result.into(), &query.select);
             let event = Event::default()
@@ -758,6 +789,7 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
             let query_clone = query.clone();
             let reason_query_str = reason_clause.query.clone();
             let table_name = query.from.table.clone();
+            let nocache = request.nocache;
 
             // Background task: run the executor, forward progress to SSE
             let sse_tx_bg = sse_tx.clone();
@@ -820,17 +852,19 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
                                     .collect(),
                             })
                             .collect();
-                        let cache_entry = CachedQueryResult {
-                            query: reason_query_str,
-                            table_id: table_name,
-                            matches: cached_matches,
-                            cached_at: Instant::now(),
-                            llm_calls_saved: result.stats.llm_calls,
-                            trace_id: result.trace_id.clone(),
-                        };
-                        let q = cache_entry.query.clone();
-                        let t = cache_entry.table_id.clone();
-                        query_cache.insert(&q, &t, cache_entry);
+                        if !nocache {
+                            let cache_entry = CachedQueryResult {
+                                query: reason_query_str,
+                                table_id: table_name,
+                                matches: cached_matches,
+                                cached_at: Instant::now(),
+                                llm_calls_saved: result.stats.llm_calls,
+                                trace_id: result.trace_id.clone(),
+                            };
+                            let q = cache_entry.query.clone();
+                            let t = cache_entry.table_id.clone();
+                            query_cache.insert(&q, &t, cache_entry);
+                        }
 
                         let response = apply_projection(result.into(), &query_clone.select);
                         let event = Event::default()

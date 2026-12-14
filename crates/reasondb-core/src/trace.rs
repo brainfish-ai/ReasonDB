@@ -40,6 +40,44 @@ pub struct QueryTrace {
     /// Optional local cross-encoder rerank cascade stats
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerank_cascade: Option<RerankCascadeTrace>,
+    /// Evidence sufficiency / abstention outcome (after verify)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sufficiency: Option<SufficiencyTrace>,
+    /// Whether expansion was triggered by weak BM25 evidence (vs hit-count)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expansion: Option<ExpansionTrace>,
+}
+
+/// Query-expansion decision and signals used for the weak-evidence gate.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ExpansionTrace {
+    /// Whether LLM expansion was attempted
+    pub expanded: bool,
+    /// Why expansion ran or was skipped
+    pub reason: String,
+    /// Top BM25 score from the original query
+    pub top_bm25_score: f32,
+    /// Fraction of original query terms covered in top candidates
+    pub term_coverage: f32,
+    /// Number of expansion / sub-queries produced
+    pub expansion_query_count: usize,
+}
+
+/// Sufficiency check + optional retry / abstention outcome.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SufficiencyTrace {
+    /// Whether the sufficiency gate ran
+    pub checked: bool,
+    /// Whether first-pass evidence was judged sufficient
+    pub sufficient: bool,
+    /// Best confidence among returned matches (before abstain)
+    pub best_confidence: f32,
+    /// Whether an expanded-query retry was performed
+    pub retried: bool,
+    /// Whether the query abstained (returned no answer)
+    pub abstained: bool,
+    /// Human-readable reason for the outcome
+    pub reason: String,
 }
 
 /// Token / cost totals captured for a query.
@@ -374,6 +412,8 @@ mod tests {
                 .collect(),
             llm_usage: None,
             rerank_cascade: None,
+            sufficiency: None,
+            expansion: None,
         }
     }
 

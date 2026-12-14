@@ -165,6 +165,8 @@ impl NodeStore {
                 aggregates: None,
                 explain: Some(plan),
                 trace_id: None,
+                abstained: false,
+                abstain_reason: None,
             });
         }
 
@@ -181,6 +183,8 @@ impl NodeStore {
                 aggregates: Some(aggregates),
                 explain: None,
                 trace_id: None,
+                abstained: false,
+                abstain_reason: None,
             });
         }
 
@@ -203,6 +207,8 @@ impl NodeStore {
             aggregates: None,
             explain: None,
             trace_id: None,
+            abstained: false,
+            abstain_reason: None,
         })
     }
 
@@ -529,6 +535,8 @@ impl NodeStore {
             aggregates: None,
             explain: Some(plan),
             trace_id: None,
+            abstained: false,
+            abstain_reason: None,
         })
     }
 
@@ -573,6 +581,8 @@ impl NodeStore {
             aggregates: Some(aggregates),
             explain: None,
             trace_id: None,
+            abstained: false,
+            abstain_reason: None,
         })
     }
 
@@ -622,6 +632,8 @@ impl NodeStore {
             aggregates: None,
             explain: None,
             trace_id: None,
+            abstained: false,
+            abstain_reason: None,
         })
     }
 

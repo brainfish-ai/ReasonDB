@@ -127,6 +127,16 @@ Environment variables override config file values. This is useful for:
 | `REASONDB_RERANK_CASCADE` | Enable local cross-encoder cascade before LLM verify | `false` |
 | `REASONDB_RERANK_THRESHOLD` | Escalate to LLM when top rerank score is below this (raw cross-encoder logit, not a probability) | Per model: `6.5` for `bge-reranker-v2-m3`, `0.55` for `bge-reranker-base` |
 | `REASONDB_RERANK_MODEL` | Local reranker model: `bge-reranker-v2-m3` (default) or `bge-reranker-base` | `bge-reranker-v2-m3` |
+| `REASONDB_QUERY_EXPAND` | Enable LLM query expansion / paraphrase when BM25 evidence is weak | `true` |
+| `REASONDB_EXPAND_MIN_TOP_BM25` | Expand when the top original-query BM25 score is below this | `4.0` |
+| `REASONDB_EXPAND_MIN_TERM_COVERAGE` | Expand when query-term coverage in top BM25 hits is below this fraction | `0.45` |
+| `REASONDB_EXPAND_COVERAGE_TOP_K` | How many top BM25 docs to inspect for term coverage | `5` |
+| `REASONDB_EXPAND_TERM_WEIGHT` | Relative tree-grep weight for expansion/synonym terms (original = 1.0) | `0.5` |
+| `REASONDB_EXPAND_BM25_WEIGHT` | Relative BM25 score weight when merging expansion-query hits | `0.75` |
+| `REASONDB_SUFFICIENCY_CHECK` | After verify, check whether evidence is sufficient to answer | `true` |
+| `REASONDB_SUFFICIENCY_CLEAR_CONFIDENCE` | Confidence at/above which evidence is treated as clearly sufficient (no extra call) | `0.8` |
+| `REASONDB_SUFFICIENCY_RETRY` | If insufficient and expansion was skipped, force one expanded-query retry | `true` |
+| `REASONDB_INGEST_ALIASES` | Ask the ingest summarizer for alternative phrasings and index them in BM25 | `true` |
 | `REASONDB_PORT` | Server port | `4444` |
 | `REASONDB_HOST` | Server host | `127.0.0.1` |
 | `REASONDB_PATH` | Database file path | `data/reasondb.redb` |

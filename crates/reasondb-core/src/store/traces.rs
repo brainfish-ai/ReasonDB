@@ -137,6 +137,8 @@ mod tests {
             }],
             llm_usage: None,
             rerank_cascade: None,
+            sufficiency: None,
+            expansion: None,
         }
     }
 

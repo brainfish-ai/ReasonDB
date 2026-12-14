@@ -7,7 +7,7 @@ use crate::model::Document;
 use serde::Serialize;
 
 /// Result of executing a query.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct QueryResult {
     /// Matched documents (for regular SELECT queries)
     pub documents: Vec<DocumentMatch>,
@@ -23,6 +23,10 @@ pub struct QueryResult {
     pub explain: Option<QueryPlan>,
     /// Trace ID for this query (only set for REASON queries when tracing is enabled)
     pub trace_id: Option<String>,
+    /// When true, REASON abstained due to insufficient evidence.
+    pub abstained: bool,
+    /// Optional abstain / low-confidence reason for clients and benchmarks.
+    pub abstain_reason: Option<String>,
 }
 
 /// A node selected during REASON traversal with full context.

@@ -18,15 +18,18 @@ use crate::error::Result;
 use crate::llm::{DocumentSummary, ReasoningEngine};
 use crate::model::Document;
 use crate::query_decomposer::{DomainContext, SubQuery};
-use crate::query_filter::extract_query_terms;
+use crate::reason_config::{
+    clearly_sufficient, evidence_is_weak, merge_weighted_terms, query_term_coverage,
+    ReasonRetrievalConfig, WeightedTerm,
+};
 use crate::rql::ast::Query;
 use crate::store::NodeStore;
 use crate::text_index::TextIndex;
 use crate::trace::{
     BeamDocumentTrace, BeamReasoningStep, BeamReasoningTrace, Bm25SelectionTrace,
-    DecompositionTrace, DomainContextTrace, FinalResultTrace, LeafVerificationTrace,
-    LlmRankingTrace, LlmUsageTrace, QueryTrace, RerankCascadeTrace, StructuralFilterTrace,
-    SubQueryTrace, TreeGrepScoreTrace,
+    DecompositionTrace, DomainContextTrace, ExpansionTrace, FinalResultTrace,
+    LeafVerificationTrace, LlmRankingTrace, LlmUsageTrace, QueryTrace, RerankCascadeTrace,
+    StructuralFilterTrace, SubQueryTrace, SufficiencyTrace, TreeGrepScoreTrace,
 };
 use crate::tree_grep;
 
@@ -157,20 +160,18 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     let engine = SearchEngine::with_config(store.clone(), reasoner.clone(), config);
 
     // ---------------------------------------------------------------
-    // PHASE 0: Query Decomposition
+    // PHASE 0: Query Decomposition (weak-evidence gate)
     //
     // Step 0a: Run BM25 with the original query first (fast, no LLM).
-    // If we already get sufficient candidates we skip the LLM call
-    // entirely — the query has good keyword coverage and decomposition
-    // would add cost without benefit.
+    // Expansion is skipped only when evidence looks *strong* (high top
+    // BM25 score AND good query-term coverage) — NOT merely because
+    // OR-matching returned ≥3 document hits (the old case-#5 bug).
     //
-    // Step 0b: When BM25 coverage is sparse the LLM is asked to decide
-    // whether decomposition is needed and, if so, to generate sub-queries.
+    // Step 0b: When evidence is weak, ask the LLM for domain paraphrases.
     // A 15-second timeout bounds cold-path latency.
     // ---------------------------------------------------------------
 
-    /// Minimum BM25 hit count at which we skip the LLM decomposition call.
-    const DECOMP_SKIP_THRESHOLD: usize = 3;
+    let retrieval_cfg = ReasonRetrievalConfig::from_env();
 
     let table = store.get_table(&table_id).ok().flatten();
     let domain_context: Option<DomainContext> = table.as_ref().map(|t| {
@@ -219,24 +220,60 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     let orig_candidates =
         get_candidates(store, query, reason_query, text_index, &table_id).unwrap_or_default();
     let orig_candidate_count = orig_candidates.len();
+    let top_bm25_score = orig_candidates
+        .iter()
+        .map(|c| c.bm25_score)
+        .fold(0.0_f32, f32::max);
+    let coverage_text = build_coverage_text(&orig_candidates, retrieval_cfg.expand_coverage_top_k);
+    let term_coverage = query_term_coverage(reason_query, &coverage_text);
+    let weak = evidence_is_weak(top_bm25_score, term_coverage, &retrieval_cfg);
 
-    let sub_queries: Vec<SubQuery> = if orig_candidate_count >= DECOMP_SKIP_THRESHOLD {
-        // Sufficient BM25 coverage — skip LLM decomposition entirely.
+    let (mut sub_queries, expansion_trace) = if !retrieval_cfg.query_expand {
+        (
+            Vec::new(),
+            ExpansionTrace {
+                expanded: false,
+                reason: "query expansion disabled by config".into(),
+                top_bm25_score,
+                term_coverage,
+                expansion_query_count: 0,
+            },
+        )
+    } else if !weak {
         tracing::info!(
             orig_candidate_count,
+            top_bm25_score,
+            term_coverage,
             reason_query = %reason_query,
-            "REASON Phase 0: skipped LLM decomposition (BM25 coverage sufficient)"
+            "REASON Phase 0: skipped LLM decomposition (strong BM25 evidence)"
         );
-        vec![]
+        (
+            Vec::new(),
+            ExpansionTrace {
+                expanded: false,
+                reason: format!(
+                    "strong evidence (top_bm25={top_bm25_score:.2}, coverage={term_coverage:.2})"
+                ),
+                top_bm25_score,
+                term_coverage,
+                expansion_query_count: 0,
+            },
+        )
     } else {
-        // Step 0b: sparse BM25 coverage — ask the LLM to decide and decompose.
+        tracing::info!(
+            orig_candidate_count,
+            top_bm25_score,
+            term_coverage,
+            reason_query = %reason_query,
+            "REASON Phase 0: weak BM25 evidence — running LLM expansion"
+        );
         let decompose_result = tokio::time::timeout(
             std::time::Duration::from_secs(15),
             reasoner.decompose_query(reason_query, domain_context.as_ref()),
         )
         .await;
 
-        match decompose_result {
+        let sqs = match decompose_result {
             Ok(Ok(sqs)) => sqs,
             Ok(Err(e)) => {
                 tracing::warn!(
@@ -254,12 +291,27 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
                 reasoner.mark_retrieval_unhealthy();
                 vec![]
             }
-        }
+        };
+        let count = sqs.len();
+        (
+            sqs,
+            ExpansionTrace {
+                expanded: count > 0,
+                reason: format!(
+                    "weak evidence (top_bm25={top_bm25_score:.2}, coverage={term_coverage:.2})"
+                ),
+                top_bm25_score,
+                term_coverage,
+                expansion_query_count: count,
+            },
+        )
     };
 
     tracing::info!(
         sub_query_count = sub_queries.len(),
         orig_candidate_count,
+        top_bm25_score,
+        term_coverage,
         reason_query = %reason_query,
         "REASON Phase 0 (decomposition): complete"
     );
@@ -302,7 +354,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         combined_candidates.entry(doc_id).or_insert(c);
     }
 
-    // Add sub-query candidates (sub_query_idx = 1..N)
+    // Add sub-query candidates (sub_query_idx = 1..N), with dampened BM25 weight.
     for (sq_idx, sq) in sub_queries.iter().enumerate() {
         let sq_query_idx = sq_idx + 1;
         let sq_candidates =
@@ -310,9 +362,11 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         bm25_hits_per_sub_query.push(sq_candidates.len());
 
         for mut c in sq_candidates {
-            // Tag all node hits from this sub-query
+            // Expansion / paraphrase hits are weighted lower than the original query.
+            c.bm25_score *= retrieval_cfg.expand_bm25_weight;
             for hit in c.matched_nodes.iter_mut() {
                 hit.sub_query_idx = sq_query_idx;
+                hit.score *= retrieval_cfg.expand_bm25_weight;
             }
 
             let doc_id = c.document.id.clone();
@@ -397,15 +451,19 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     )
     .await;
 
-    // Extract terms from the original query for tree-grep.
-    // Sub-query terms are not yet available (decompose runs concurrently
-    // with Phase 4); original query terms are sufficient for structural filtering.
-    let terms = extract_query_terms(reason_query);
+    // Original query terms (weight 1.0) + expansion synonyms (lower weight).
+    let expansion_texts: Vec<String> = sub_queries.iter().map(|sq| sq.text.clone()).collect();
+    let weighted_terms = merge_weighted_terms(
+        reason_query,
+        &expansion_texts,
+        retrieval_cfg.expand_term_weight,
+    );
+    let terms: Vec<String> = weighted_terms.iter().map(|t| t.term.clone()).collect();
 
     let phase2_trace;
-    if !terms.is_empty() {
+    if !weighted_terms.is_empty() {
         let (filtered, tree_grep_scores) =
-            apply_tree_grep_filter_with_trace(store, candidates, &terms, target_docs);
+            apply_tree_grep_filter_with_trace(store, candidates, &weighted_terms, target_docs);
         phase2_trace = StructuralFilterTrace {
             terms: terms.clone(),
             filtered_count: filtered.len(),
@@ -423,6 +481,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     tracing::info!(
         filtered_count = candidates.len(),
         terms = ?terms,
+        expansion_terms = expansion_texts.len(),
         "REASON Phase 2 (tree-grep): structural filter applied"
     );
 
@@ -505,7 +564,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     // PHASE 4: Deep LLM reasoning — passes sub-queries so Phase 4 can
     // verify sub-query BM25 hits with the vocabulary-matched query text.
     // ---------------------------------------------------------------
-    let (all_matches, total_llm_calls, docs_processed, beam_doc_traces, cascade_stats) =
+    let (mut all_matches, mut total_llm_calls, mut docs_processed, beam_doc_traces, cascade_stats) =
         execute_parallel_reasoning_with_trace(
             &engine,
             ranked_candidates,
@@ -517,11 +576,179 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         )
         .await;
 
-    let phase4_trace = BeamReasoningTrace {
+    let mut phase4_trace = BeamReasoningTrace {
         documents_processed: docs_processed,
         total_llm_calls,
         documents: beam_doc_traces,
     };
+
+    let mut expansion_trace = expansion_trace;
+    let mut sufficiency_trace = SufficiencyTrace {
+        checked: false,
+        sufficient: true,
+        best_confidence: 0.0,
+        retried: false,
+        abstained: false,
+        reason: String::new(),
+    };
+
+    // Cheap sufficiency gate (reuses verifier confidence; no extra LLM call when clear).
+    if retrieval_cfg.sufficiency_check {
+        let best_confidence = all_matches
+            .iter()
+            .map(|m| m.confidence.unwrap_or(0.0))
+            .fold(0.0_f32, f32::max);
+        let sufficient =
+            !all_matches.is_empty() && clearly_sufficient(best_confidence, None, &retrieval_cfg);
+        sufficiency_trace.checked = true;
+        sufficiency_trace.best_confidence = best_confidence;
+        sufficiency_trace.sufficient = sufficient;
+
+        if !sufficient
+            && retrieval_cfg.sufficiency_retry
+            && retrieval_cfg.query_expand
+            && !expansion_trace.expanded
+        {
+            tracing::info!(
+                best_confidence,
+                reason_query = %reason_query,
+                "REASON sufficiency: insufficient evidence — one expanded-query retry"
+            );
+            sufficiency_trace.retried = true;
+
+            let retry_sqs = match tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                reasoner.decompose_query(reason_query, domain_context.as_ref()),
+            )
+            .await
+            {
+                Ok(Ok(sqs)) => sqs,
+                _ => Vec::new(),
+            };
+
+            if !retry_sqs.is_empty() {
+                expansion_trace.expanded = true;
+                expansion_trace.expansion_query_count = retry_sqs.len();
+                expansion_trace.reason =
+                    "sufficiency retry forced expansion after weak first-pass evidence".into();
+
+                // Merge expansion BM25 hits into the existing candidate pool.
+                let mut retry_candidates: HashMap<String, CandidateDocument> = HashMap::new();
+                for m in &all_matches {
+                    retry_candidates.insert(
+                        m.document.id.clone(),
+                        CandidateDocument {
+                            document: m.document.clone(),
+                            bm25_score: m.score.unwrap_or(0.0),
+                            matched_nodes: Vec::new(),
+                            matched_sections: Vec::new(),
+                            best_snippet: None,
+                        },
+                    );
+                }
+                for (sq_idx, sq) in retry_sqs.iter().enumerate() {
+                    let sq_query_idx = sq_idx + 1;
+                    let sq_candidates =
+                        get_candidates(store, query, &sq.text, text_index, &table_id)
+                            .unwrap_or_default();
+                    bm25_hits_per_sub_query.push(sq_candidates.len());
+                    for mut c in sq_candidates {
+                        c.bm25_score *= retrieval_cfg.expand_bm25_weight;
+                        for hit in c.matched_nodes.iter_mut() {
+                            hit.sub_query_idx = sq_query_idx;
+                            hit.score *= retrieval_cfg.expand_bm25_weight;
+                        }
+                        retry_candidates
+                            .entry(c.document.id.clone())
+                            .and_modify(|existing| {
+                                if c.bm25_score > existing.bm25_score {
+                                    existing.bm25_score = c.bm25_score;
+                                }
+                                existing
+                                    .matched_nodes
+                                    .extend(c.matched_nodes.iter().cloned());
+                            })
+                            .or_insert(c);
+                    }
+                }
+                sub_queries = retry_sqs;
+
+                let mut retry_list: Vec<CandidateDocument> =
+                    retry_candidates.into_values().collect();
+                retry_list.sort_by(|a, b| {
+                    b.bm25_score
+                        .partial_cmp(&a.bm25_score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let expansion_texts: Vec<String> =
+                    sub_queries.iter().map(|sq| sq.text.clone()).collect();
+                let weighted = merge_weighted_terms(
+                    reason_query,
+                    &expansion_texts,
+                    retrieval_cfg.expand_term_weight,
+                );
+                let (filtered, _) =
+                    apply_tree_grep_filter_with_trace(store, retry_list, &weighted, target_docs);
+                let (ranked, _) = rank_documents_by_summary_with_trace(
+                    store,
+                    filtered,
+                    reason_query,
+                    target_docs,
+                    &reasoner,
+                )
+                .await;
+
+                let (retry_matches, retry_calls, retry_docs, retry_beams, retry_cascade) =
+                    execute_parallel_reasoning_with_trace(
+                        &engine,
+                        ranked,
+                        reason_query,
+                        &sub_queries,
+                        min_confidence,
+                        query,
+                        &progress_tx,
+                    )
+                    .await;
+
+                total_llm_calls += retry_calls;
+                docs_processed = docs_processed.max(retry_docs);
+                all_matches = retry_matches;
+                phase4_trace = BeamReasoningTrace {
+                    documents_processed: docs_processed,
+                    total_llm_calls,
+                    documents: retry_beams,
+                };
+                let _ = retry_cascade;
+
+                let best_after = all_matches
+                    .iter()
+                    .map(|m| m.confidence.unwrap_or(0.0))
+                    .fold(0.0_f32, f32::max);
+                sufficiency_trace.best_confidence = best_after;
+                sufficiency_trace.sufficient =
+                    !all_matches.is_empty() && clearly_sufficient(best_after, None, &retrieval_cfg);
+            }
+        }
+
+        if sufficiency_trace.sufficient {
+            sufficiency_trace.reason = format!(
+                "sufficient evidence (best_confidence={:.2})",
+                sufficiency_trace.best_confidence
+            );
+        } else {
+            sufficiency_trace.abstained = true;
+            sufficiency_trace.reason = format!(
+                "insufficient evidence after verify (best_confidence={:.2}); abstaining",
+                sufficiency_trace.best_confidence
+            );
+            tracing::info!(
+                best_confidence = sufficiency_trace.best_confidence,
+                retried = sufficiency_trace.retried,
+                "REASON sufficiency: abstaining"
+            );
+            all_matches.clear();
+        }
+    }
 
     let rerank_cascade = if engine.config().rerank_cascade || cascade_stats.candidates > 0 {
         let escalation_rate = if cascade_stats.candidates == 0 {
@@ -548,8 +775,15 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         ReasonProgress {
             phase: ReasonPhase::Reasoning,
             status: ReasonPhaseStatus::Completed,
-            message: "Reasoning complete".to_string(),
-            detail: Some(serde_json::json!({ "matches": all_matches.len() })),
+            message: if sufficiency_trace.abstained {
+                "Reasoning complete (abstained)".to_string()
+            } else {
+                "Reasoning complete".to_string()
+            },
+            detail: Some(serde_json::json!({
+                "matches": all_matches.len(),
+                "abstained": sufficiency_trace.abstained,
+            })),
         },
     )
     .await;
@@ -597,6 +831,12 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     };
 
     let duration_ms = start.elapsed().as_millis() as u64;
+    let abstained = sufficiency_trace.abstained;
+    let abstain_reason = if abstained {
+        Some(sufficiency_trace.reason.clone())
+    } else {
+        None
+    };
 
     // Assemble and persist the full trace.
     // Each sub-query now has real BM25 hit counts from Phase 1.
@@ -617,7 +857,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     }))
     .collect();
 
-    let decomposition_trace = if domain_context.is_some() {
+    let decomposition_trace = if domain_context.is_some() || !sub_query_traces.is_empty() {
         Some(DecompositionTrace {
             domain_context: domain_context.as_ref().map(|ctx| DomainContextTrace {
                 table_name: ctx.table_name.clone(),
@@ -645,6 +885,12 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         final_results,
         llm_usage,
         rerank_cascade,
+        sufficiency: if sufficiency_trace.checked {
+            Some(sufficiency_trace)
+        } else {
+            None
+        },
+        expansion: Some(expansion_trace),
     };
 
     if let Err(e) = store.save_trace(&trace) {
@@ -659,6 +905,8 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         aggregates: None,
         explain: None,
         trace_id: Some(trace_id),
+        abstained,
+        abstain_reason,
     })
 }
 
@@ -834,13 +1082,31 @@ fn get_candidates_by_filter(
         .collect())
 }
 
+/// Concatenate title / snippet text from the top BM25 candidates for coverage checks.
+fn build_coverage_text(candidates: &[CandidateDocument], top_k: usize) -> String {
+    let mut parts = Vec::new();
+    for c in candidates.iter().take(top_k) {
+        parts.push(c.document.title.clone());
+        for hit in &c.matched_nodes {
+            parts.push(hit.title.clone());
+            if let Some(ref snip) = hit.snippet {
+                parts.push(snip.clone());
+            }
+        }
+        for section in &c.matched_sections {
+            parts.push(section.clone());
+        }
+    }
+    parts.join("\n")
+}
+
 // ==================== Phase 2: Structural Filtering ====================
 
 /// Phase 2: Apply recursive tree-grep with trace data collection.
 fn apply_tree_grep_filter_with_trace(
     store: &NodeStore,
     candidates: Vec<CandidateDocument>,
-    terms: &[String],
+    terms: &[WeightedTerm],
     target_docs: usize,
 ) -> (Vec<CandidateDocument>, Vec<TreeGrepScoreTrace>) {
     let initial_count = candidates.len();
@@ -850,7 +1116,7 @@ fn apply_tree_grep_filter_with_trace(
         .into_iter()
         .map(|mut c| {
             let grep_result =
-                tree_grep::tree_grep(store, &c.document.id, terms).unwrap_or_default();
+                tree_grep::tree_grep_weighted(store, &c.document.id, terms).unwrap_or_default();
 
             c.matched_sections = grep_result
                 .matched_nodes
