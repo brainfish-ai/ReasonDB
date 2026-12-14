@@ -133,14 +133,18 @@ Environment variables override config file values. This is useful for:
 | `REASONDB_EXPAND_COVERAGE_TOP_K` | How many top BM25 docs to inspect for term coverage | `5` |
 | `REASONDB_EXPAND_TERM_WEIGHT` | Relative tree-grep weight for expansion/synonym terms (original = 1.0) | `0.5` |
 | `REASONDB_EXPAND_BM25_WEIGHT` | Relative BM25 score weight when merging expansion-query hits | `0.75` |
-| `REASONDB_SUFFICIENCY_CHECK` | After verify, check whether evidence is sufficient to answer | `true` |
+| `REASONDB_SUFFICIENCY_CHECK` | After verify, check whether evidence is sufficient to answer (opt-in; see note below) | `false` |
 | `REASONDB_SUFFICIENCY_CLEAR_CONFIDENCE` | Confidence at/above which evidence is treated as clearly sufficient (no extra call) | `0.8` |
-| `REASONDB_SUFFICIENCY_RETRY` | If insufficient and expansion was skipped, force one expanded-query retry | `true` |
+| `REASONDB_SUFFICIENCY_RETRY` | If insufficient and expansion was skipped, force one expanded-query retry (requires check on) | `false` |
 | `REASONDB_INGEST_ALIASES` | Ask the ingest summarizer for alternative phrasings and index them in BM25 | `true` |
 | `REASONDB_PORT` | Server port | `4444` |
 | `REASONDB_HOST` | Server host | `127.0.0.1` |
 | `REASONDB_PATH` | Database file path | `data/reasondb.redb` |
 | `REASONDB_URL` | Server URL for CLI | `http://localhost:4444` |
+
+<Note>
+`REASONDB_SUFFICIENCY_CHECK` / `REASONDB_SUFFICIENCY_RETRY` are **opt-in** (`false` by default) pending threshold recalibration. On the 68-case insurance eval (PR #58), sufficiency alone scored 54/68 and over-abstained (20 abstentions). Query expansion and ingest aliases remain on by default.
+</Note>
 
 ### Priority Order
 

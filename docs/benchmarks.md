@@ -41,7 +41,7 @@ Why cascade does not win here: escalation returns to base-reranker levels, every
 | Cell | Pass | Term recall | Gold@5 (non-abstain) | Judge (non-abstain) | Paraphrase | Abstain | Case #5 | LLM calls | Query cost | p50 / p95 | Retried | Returned nothing / abstained | Queries expanded |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Baseline (all four flags off, no-alias ingest) | 57/68 | 79% | 63% | 38% | 8/14 | 8/9 | fail | 434 | $0.206 | 5.2 / 8.3 s | 0 | 13/68 | 0 |
-| New (all defaults on, alias ingest) | 61/68 | 84% | 61% | 65% | 11/14 | 7/9 | fail | 311 | $0.119 | 4.0 / 9.3 s | 11 | 11/68 | 14 |
+| All four flags on (alias ingest; pre-default-change) | 61/68 | 84% | 61% | 65% | 11/14 | 7/9 | fail | 311 | $0.119 | 4.0 / 9.3 s | 11 | 11/68 | 14 |
 | Expansion only (alias ingest) | **63/68** | **88%** | **68%** | 41% | **13/14** | 7/9 | fail | 513 | $0.223 | 6.9 / 9.8 s | 0 | 7/68 | 49 |
 | Sufficiency + retry only (alias ingest) | 54/68 | 78% | 55% | 37% | 8/14 | **9/9** | fail | 398 | $0.191 | 5.2 / 8.4 s | 0 | 20/68 | 0 |
 
@@ -50,7 +50,7 @@ Ingest (1,927 nodes, luna): no aliases **$0.240**, with aliases **$0.262** (+9%)
 What the numbers say (single run per cell, so differences of 1-2 cases are within noise):
 
 - **Query expansion is the quality win.** Paraphrase 8/14 to 13/14 and +6 passes overall, for ~18% more LLM calls and ~1.7 s more p50.
-- **Sufficiency check alone hurts.** It lifts abstain accuracy to 9/9 but over-abstains: 20 queries abstained, and 6 normal cases that passed at baseline now fail (e.g. `ip-03`, `prem-02`, `icp-04`). With expansion off the retry cannot fire (0 retries).
+- **Sufficiency check alone hurts.** It lifts abstain accuracy to 9/9 but over-abstains: 20 queries abstained, and 6 normal cases that passed at baseline now fail (e.g. `ip-03`, `prem-02`, `icp-04`). With expansion off the retry cannot fire (0 retries). **Follow-up:** `REASONDB_SUFFICIENCY_CHECK` / `REASONDB_SUFFICIENCY_RETRY` default to **off** (opt-in) pending threshold recalibration; expansion and ingest aliases stay on by default.
 - **All on** is cheaper and faster than baseline (311 vs 434 calls, p50 4.0 vs 5.2 s) but gives back 2 passes versus expansion only. Over-abstention on `icp-01` (strong BM25 evidence, verifier confidence 0.70) and `para-01`, and a false answer on `abstain-08` (verifier confidence 1.00 on unrelated text) explain most of the gap.
 - **Case #5 still fails in every cell.** Term recall is 33% (needs 50%). The eval term `dangerous` never occurs in the corpus (it says "occupation, sport or pastime"), so the best possible is 2/3 terms.
 - The judge score is unstable between cells (65% all-on vs 41% expansion-only on similar evidence); treat it as indicative only. The judge sees only the first 2,500 characters of concatenated result text.

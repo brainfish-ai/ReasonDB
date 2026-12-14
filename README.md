@@ -137,7 +137,7 @@ JUDGE=1 CASE_LIMIT=20 SPEND_CAP_USD=2.00 ./scripts/bench_llm_gateway.sh
 # or: make bench / make bench-http / make bench-all
 ```
 
-REASON retrieval knobs (expansion on weak BM25 evidence, sufficiency/abstain, ingest aliases) are documented in [`docs/guides/configuration.mdx`](./docs/guides/configuration.mdx) (`REASONDB_QUERY_EXPAND`, `REASONDB_SUFFICIENCY_*`, `REASONDB_INGEST_ALIASES`, …).
+REASON retrieval knobs (expansion on weak BM25 evidence, opt-in sufficiency/abstain, ingest aliases) are documented in [`docs/guides/configuration.mdx`](./docs/guides/configuration.mdx) (`REASONDB_QUERY_EXPAND`, `REASONDB_SUFFICIENCY_*`, `REASONDB_INGEST_ALIASES`, …). Sufficiency check/retry are off by default pending threshold recalibration.
 
 Full methodology, historical runs, and calibration notes: [`docs/benchmarks.md`](./docs/benchmarks.md).
 

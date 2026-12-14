@@ -1,8 +1,8 @@
 //! Runtime configuration for REASON retrieval expansion and sufficiency checks.
 //!
 //! All knobs are environment variables (same pattern as `REASONDB_RERANK_*`).
-//! Defaults keep the cheap path cheap: expand only on weak evidence, and skip
-//! sufficiency retries when the verifier already marks context as sufficient.
+//! Defaults keep the cheap path cheap: expand only on weak evidence, with
+//! sufficiency check/retry opt-in pending threshold recalibration.
 
 use crate::query_filter::{count_term_matches, extract_query_terms};
 
@@ -44,9 +44,10 @@ impl Default for ReasonRetrievalConfig {
             expand_coverage_top_k: 5,
             expand_term_weight: 0.5,
             expand_bm25_weight: 0.75,
-            sufficiency_check: true,
+            // Opt-in: PR #58 A/B showed over-abstention (54/68 alone, 20 abstentions).
+            sufficiency_check: false,
             sufficiency_clear_confidence: 0.8,
-            sufficiency_retry: true,
+            sufficiency_retry: false,
             ingest_aliases: true,
         }
     }
@@ -243,5 +244,14 @@ mod tests {
         assert!(!clearly_sufficient(0.95, Some(false), &cfg));
         assert!(clearly_sufficient(0.85, None, &cfg));
         assert!(!clearly_sufficient(0.5, None, &cfg));
+    }
+
+    #[test]
+    fn defaults_keep_sufficiency_opt_in() {
+        let cfg = ReasonRetrievalConfig::default();
+        assert!(cfg.query_expand);
+        assert!(cfg.ingest_aliases);
+        assert!(!cfg.sufficiency_check);
+        assert!(!cfg.sufficiency_retry);
     }
 }
