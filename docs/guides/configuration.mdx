@@ -137,13 +137,16 @@ Environment variables override config file values. This is useful for:
 | `REASONDB_SUFFICIENCY_CLEAR_CONFIDENCE` | Confidence at/above which evidence is treated as clearly sufficient (no extra call) | `0.8` |
 | `REASONDB_SUFFICIENCY_RETRY` | If insufficient and expansion was skipped, force one expanded-query retry (requires check on) | `false` |
 | `REASONDB_INGEST_ALIASES` | Ask the ingest summarizer for alternative phrasings and index them in BM25 | `true` |
+| `REASONDB_GAP_ALIASES` | After ingest, mine vocabulary-gap aliases: generate lay questions per leaf, probe BM25+rerank retrieval, and index bridging aliases only where the source section misses top-k (works with or without ingest aliases) | `false` |
+| `REASONDB_GAP_QUESTIONS_PER_NODE` | Synthetic end-user questions generated per leaf/section when gap mining is on | `3` |
+| `REASONDB_GAP_TOP_K` | Retrieval top-k used to decide whether the source section was found | `5` |
 | `REASONDB_PORT` | Server port | `4444` |
 | `REASONDB_HOST` | Server host | `127.0.0.1` |
 | `REASONDB_PATH` | Database file path | `data/reasondb.redb` |
 | `REASONDB_URL` | Server URL for CLI | `http://localhost:4444` |
 
 <Note>
-`REASONDB_SUFFICIENCY_CHECK` / `REASONDB_SUFFICIENCY_RETRY` are **opt-in** (`false` by default) pending threshold recalibration. On the 68-case insurance eval (PR #58), sufficiency alone scored 54/68 and over-abstained (20 abstentions). Query expansion and ingest aliases remain on by default.
+`REASONDB_SUFFICIENCY_CHECK` / `REASONDB_SUFFICIENCY_RETRY` are **opt-in** (`false` by default) pending threshold recalibration. On the 68-case insurance eval (PR #58), sufficiency alone scored 54/68 and over-abstained (20 abstentions). Query expansion and ingest aliases remain on by default. `REASONDB_GAP_ALIASES` is also **opt-in** (`false` by default): it adds post-ingest LLM calls to mine aliases only for sections where synthetic lay questions fail retrieval.
 </Note>
 
 ### Priority Order

@@ -31,6 +31,14 @@ pub struct ReasonRetrievalConfig {
     pub sufficiency_retry: bool,
     /// When true, ingest summaries request alternative phrasings (`aliases`).
     pub ingest_aliases: bool,
+    /// When true, after ingest run gap-driven alias mining on leaf sections.
+    /// Opt-in: generates synthetic lay questions, probes BM25+rerank retrieval,
+    /// and only indexes aliases for vocabulary gaps.
+    pub gap_aliases: bool,
+    /// How many synthetic end-user questions to generate per leaf/section.
+    pub gap_questions_per_node: usize,
+    /// Retrieval top-k used to decide whether the source section was found.
+    pub gap_top_k: usize,
 }
 
 impl Default for ReasonRetrievalConfig {
@@ -49,6 +57,10 @@ impl Default for ReasonRetrievalConfig {
             sufficiency_clear_confidence: 0.8,
             sufficiency_retry: false,
             ingest_aliases: true,
+            // Opt-in: gap mining adds LLM calls after summarization.
+            gap_aliases: false,
+            gap_questions_per_node: 3,
+            gap_top_k: 5,
         }
     }
 }
@@ -85,6 +97,13 @@ impl ReasonRetrievalConfig {
             .clamp(0.0, 1.0),
             sufficiency_retry: env_bool("REASONDB_SUFFICIENCY_RETRY", defaults.sufficiency_retry),
             ingest_aliases: env_bool("REASONDB_INGEST_ALIASES", defaults.ingest_aliases),
+            gap_aliases: env_bool("REASONDB_GAP_ALIASES", defaults.gap_aliases),
+            gap_questions_per_node: env_usize(
+                "REASONDB_GAP_QUESTIONS_PER_NODE",
+                defaults.gap_questions_per_node,
+            )
+            .max(1),
+            gap_top_k: env_usize("REASONDB_GAP_TOP_K", defaults.gap_top_k).max(1),
         }
     }
 }
@@ -253,5 +272,8 @@ mod tests {
         assert!(cfg.ingest_aliases);
         assert!(!cfg.sufficiency_check);
         assert!(!cfg.sufficiency_retry);
+        assert!(!cfg.gap_aliases);
+        assert_eq!(cfg.gap_questions_per_node, 3);
+        assert_eq!(cfg.gap_top_k, 5);
     }
 }

@@ -19,6 +19,9 @@
 //! - `reasondb_search_duration_seconds` - Search latency
 //! - `reasondb_llm_calls_total` - LLM API calls
 //! - `reasondb_llm_tokens_total` - Total tokens used
+//! - `reasondb_gap_questions_total` - Synthetic questions from gap alias mining
+//! - `reasondb_gap_found_total` - Vocabulary gaps (retrieval misses) found
+//! - `reasondb_gap_aliases_added_total` - Gap-bridging aliases indexed
 //!
 //! ### Cluster Metrics
 //! - `reasondb_cluster_nodes` - Number of cluster nodes
@@ -67,6 +70,9 @@ fn register_default_metrics() {
     counter!("reasondb_llm_tokens_total", "provider" => "unknown", "model" => "unknown", "kind" => "other", "phase" => "other", "type" => "output").absolute(0);
     counter!("reasondb_rerank_escalations_total").absolute(0);
     counter!("reasondb_rerank_candidates_total").absolute(0);
+    counter!("reasondb_gap_questions_total").absolute(0);
+    counter!("reasondb_gap_found_total").absolute(0);
+    counter!("reasondb_gap_aliases_added_total").absolute(0);
 
     // Initialize gauges
     gauge!("reasondb_documents_total").set(0.0);
@@ -217,6 +223,19 @@ pub fn record_ingestion(doc_type: &str, duration_secs: f64, nodes_created: usize
     histogram!("reasondb_ingestion_duration_seconds", "type" => doc_type.to_string())
         .record(duration_secs);
     counter!("reasondb_nodes_created_total").increment(nodes_created as u64);
+}
+
+/// Record gap-driven alias mining counters (questions / gaps / aliases added).
+pub fn record_gap_alias_stats(questions: u64, gaps: u64, aliases_added: u64) {
+    if questions > 0 {
+        counter!("reasondb_gap_questions_total").increment(questions);
+    }
+    if gaps > 0 {
+        counter!("reasondb_gap_found_total").increment(gaps);
+    }
+    if aliases_added > 0 {
+        counter!("reasondb_gap_aliases_added_total").increment(aliases_added);
+    }
 }
 
 /// Update database stats

@@ -200,6 +200,36 @@ pub struct DomainVocabResult {
     pub terms: Vec<String>,
 }
 
+/// Synthetic end-user questions for one section (gap-driven alias mining).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GapQuestionsItem {
+    /// Node ID this question set belongs to
+    pub node_id: String,
+    /// Lay-term questions a real user might ask about this section
+    pub questions: Vec<String>,
+}
+
+/// Batch response for gap question generation.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GapQuestionsResult {
+    pub items: Vec<GapQuestionsItem>,
+}
+
+/// Bridging aliases for one section that failed retrieval on a synthetic question.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GapAliasesItem {
+    /// Node ID these aliases belong to
+    pub node_id: String,
+    /// Short lay-term aliases / paraphrases that bridge the question to the section
+    pub aliases: Vec<String>,
+}
+
+/// Batch response for gap alias generation.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GapAliasesResult {
+    pub items: Vec<GapAliasesItem>,
+}
+
 /// A single chunk group identified by the LLM during agentic chunking.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChunkGroup {
@@ -498,6 +528,39 @@ pub trait ReasoningEngine: Send + Sync {
         _document_summary: &str,
         _existing_vocab: &[String],
     ) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+
+    /// Generate realistic lay-term end-user questions for leaf sections.
+    ///
+    /// Used by gap-driven alias mining. The model must see only each section's
+    /// title and body text — never eval fixtures or gold questions.
+    ///
+    /// # Arguments
+    ///
+    /// * `sections` - `(node_id, title, body_text)` triples
+    /// * `questions_per_node` - Target number of questions per section
+    ///
+    /// Default implementation returns an empty list.
+    async fn generate_gap_questions(
+        &self,
+        _sections: &[(String, String, String)],
+        _questions_per_node: usize,
+    ) -> Result<Vec<GapQuestionsItem>> {
+        Ok(vec![])
+    }
+
+    /// Generate short bridging aliases for sections that failed retrieval.
+    ///
+    /// # Arguments
+    ///
+    /// * `gaps` - `(node_id, title, body_text, failing_question)` tuples
+    ///
+    /// Default implementation returns an empty list.
+    async fn generate_gap_aliases(
+        &self,
+        _gaps: &[(String, String, String, String)],
+    ) -> Result<Vec<GapAliasesItem>> {
         Ok(vec![])
     }
 

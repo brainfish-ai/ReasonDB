@@ -60,6 +60,21 @@ Harness fixes made for this run: REASON queries containing an apostrophe were se
 
 Eval label notes: `abstain-08` (workers compensation / WorkCover NSW) is not strictly out of corpus (the PDS and Income Care Plus documents mention workers compensation), and several abstain cases (`abstain-04` Medicare, `abstain-07` travel) share terms with the corpus. Their gold is "no relevant answer", which is defensible but ambiguous.
 
+## Gap-driven alias mining (opt-in)
+
+`REASONDB_GAP_ALIASES=1` runs after BM25 indexing: for each leaf, generate `REASONDB_GAP_QUESTIONS_PER_NODE` (default 3) lay questions from section title+text only, probe BM25+rerank top-`REASONDB_GAP_TOP_K` (default 5), and index bridging aliases only on misses. Works with or without `REASONDB_INGEST_ALIASES`. Prometheus counters: `reasondb_gap_questions_total`, `reasondb_gap_found_total`, `reasondb_gap_aliases_added_total` (reported in bench cell JSON as `gap_*`).
+
+```bash
+# Gap-mining cell (luna, cascade off). Needs AI_GATEWAY_API_KEY — do not run in VMs without it.
+export AI_GATEWAY_API_KEY=...
+CELLS="new:false:gap" JUDGE=1 \
+  ./scripts/bench_llm_gateway.sh
+
+# Gap mining without blanket ingest aliases:
+REASONDB_INGEST_ALIASES=0 CELLS="new:false:gap" JUDGE=1 \
+  ./scripts/bench_llm_gateway.sh
+```
+
 ## Quick start (non-LLM)
 
 ```bash

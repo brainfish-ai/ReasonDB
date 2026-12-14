@@ -21,20 +21,40 @@ def http(method, url, body=None, headers=None, timeout=600):
 def metrics_snapshot(base):
     st, txt = http("GET", base + "/metrics")
     calls = in_tok = out_tok = 0.0
+    gap_questions = gap_found = gap_aliases = 0.0
     for line in txt.splitlines():
         if line.startswith("#"):
             continue
-        m = re.match(r'^(reasondb_llm_calls_total|reasondb_llm_tokens_total)\{(.*)\}\s+([0-9.eE+-]+)$', line)
+        m = re.match(
+            r'^(reasondb_llm_calls_total|reasondb_llm_tokens_total|reasondb_gap_questions_total|'
+            r'reasondb_gap_found_total|reasondb_gap_aliases_added_total)'
+            r'(?:\{(.*)\})?\s+([0-9.eE+-]+)$',
+            line,
+        )
         if not m:
             continue
-        name, labels, val = m.group(1), m.group(2), float(m.group(3))
+        name, labels, val = m.group(1), m.group(2) or "", float(m.group(3))
         if name == "reasondb_llm_calls_total":
             calls += val
-        elif 'type="input"' in labels:
-            in_tok += val
-        elif 'type="output"' in labels:
-            out_tok += val
-    return {"calls": int(calls), "input_tokens": int(in_tok), "output_tokens": int(out_tok)}
+        elif name == "reasondb_llm_tokens_total":
+            if 'type="input"' in labels:
+                in_tok += val
+            elif 'type="output"' in labels:
+                out_tok += val
+        elif name == "reasondb_gap_questions_total":
+            gap_questions += val
+        elif name == "reasondb_gap_found_total":
+            gap_found += val
+        elif name == "reasondb_gap_aliases_added_total":
+            gap_aliases += val
+    return {
+        "calls": int(calls),
+        "input_tokens": int(in_tok),
+        "output_tokens": int(out_tok),
+        "gap_questions": int(gap_questions),
+        "gap_found": int(gap_found),
+        "gap_aliases_added": int(gap_aliases),
+    }
 
 def cmd_ingest(a):
     base, name, data_dir, strategy = a[0], a[1], a[2], a[3]
@@ -99,11 +119,13 @@ def cmd_cell(a):
     s1, s2 = json.load(open(m1)), json.load(open(m2))
     # Ingest usage: from the pre-restart snapshot when given (server restarts reset counters), else m1.
     ing_m = json.load(open(a_ing)) if (a_ing := (a[8] if len(a) > 8 else '')) else s1
+    gap_aliases = len(a) > 9 and a[9] == '1'
     pi, po = gateway_price(model)
     q_in, q_out = s2["input_tokens"] - s1["input_tokens"], s2["output_tokens"] - s1["output_tokens"]
     q_calls = s2["calls"] - s1["calls"]
     cell = {
         "model": model, "cascade": cascade == "true",
+        "gap_aliases": gap_aliases,
         "cases": b.get("cases"), "passed": b.get("passed"),
         "term_recall_avg": b.get("term_recall_avg"),
         "gold_recall_at_k_avg": b.get("gold_recall_at_k_avg"),
@@ -123,6 +145,9 @@ def cmd_cell(a):
         "ingest_reused": reused,
         "ingest_nodes": sum(d.get("nodes", 0) for d in i["docs"].values()),
         "ingest_summaries": sum(d.get("summaries_generated", 0) for d in i["docs"].values()),
+        "gap_questions": ing_m.get("gap_questions", 0),
+        "gap_found": ing_m.get("gap_found", 0),
+        "gap_aliases_added": ing_m.get("gap_aliases_added", 0),
         "rerank_candidates": b.get("rerank_candidates"), "rerank_escalated": b.get("rerank_escalated"),
         "escalation_rate": b.get("escalation_rate"),
         "escalation_rate_per_query_avg": b.get("escalation_rate_per_query_avg"),
@@ -178,9 +203,17 @@ def cmd_summary(a):
             f"{f((c['term_recall_avg'] or 0) * 100, 0)}% | {c.get('cache_hits', 0)} |"
         )
     L += ["", "## Ingest phase (generate_summaries=true, markdown_aware)", "",
-          "| Model | Cascade | Nodes | Summaries | LLM calls | Input tok | Output tok | Ingest cost USD | Seconds |", "|---|---|---|---|---|---|---|---|---|"]
+          "| Model | Cascade | Gap aliases | Nodes | Summaries | LLM calls | Input tok | Output tok | Ingest cost USD | Seconds | Gap Q / found / aliases |",
+          "|---|---|---|---|---|---|---|---|---|---|---|"]
     for c in cells:
-        L.append(f"| {c['model']} | {'on' if c['cascade'] else 'off'} | {c['ingest_nodes']} | {c['ingest_summaries']} | {c['ingest_calls']} | {c['ingest_input_tokens']} | {c['ingest_output_tokens']} | {c['ingest_cost_usd_gateway_list']:.4f} | {f(c['ingest_seconds'], 1)}{' (reused)' if c.get('ingest_reused') else ''} |")
+        gap_on = "on" if c.get("gap_aliases") else "off"
+        gap_counts = f"{c.get('gap_questions', 0)} / {c.get('gap_found', 0)} / {c.get('gap_aliases_added', 0)}"
+        L.append(
+            f"| {c['model']} | {'on' if c['cascade'] else 'off'} | {gap_on} | {c['ingest_nodes']} | "
+            f"{c['ingest_summaries']} | {c['ingest_calls']} | {c['ingest_input_tokens']} | "
+            f"{c['ingest_output_tokens']} | {c['ingest_cost_usd_gateway_list']:.4f} | "
+            f"{f(c['ingest_seconds'], 1)}{' (reused)' if c.get('ingest_reused') else ''} | {gap_counts} |"
+        )
     tot = sum(c["total_cost_usd_gateway_list"] for c in cells)
     L += ["", f"**Total estimated spend (ingest + query, gateway list price): USD {tot:.4f}**", ""]
     open(out, "w").write("\n".join(L))

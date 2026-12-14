@@ -29,9 +29,10 @@ use super::defaults::{self, GATEWAY_BASE_URL};
 use super::usage::{parse_openai_compatible_usage, LlmCallKind, TokenUsage, UsageTracker};
 use super::{
     BatchSummaryResult, ChunkGroup, ChunkGroupResult, DecomposedQueryResult, DocumentRanking,
-    DocumentRankings, DocumentSummary, DomainVocabResult, NodeSummary, ReasoningConfig,
-    ReasoningEngine, SummarizationContext, TraversalDecision, TraversalDecisions,
-    VerificationResult, VerificationResultRaw,
+    DocumentRankings, DocumentSummary, DomainVocabResult, GapAliasesItem, GapAliasesResult,
+    GapQuestionsItem, GapQuestionsResult, NodeSummary, ReasoningConfig, ReasoningEngine,
+    SummarizationContext, TraversalDecision, TraversalDecisions, VerificationResult,
+    VerificationResultRaw,
 };
 use crate::error::{ReasonError, Result};
 use crate::query_decomposer::{DomainContext, SubQuery};
@@ -1696,6 +1697,94 @@ Return JSON:
         });
 
         Ok(result.terms)
+    }
+
+    async fn generate_gap_questions(
+        &self,
+        sections: &[(String, String, String)],
+        questions_per_node: usize,
+    ) -> Result<Vec<GapQuestionsItem>> {
+        if sections.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let n = questions_per_node.max(1);
+        let mut section_blocks = String::new();
+        for (node_id, title, body) in sections {
+            let truncated: String = body.chars().take(2000).collect();
+            section_blocks.push_str(&format!(
+                "\n---\nnode_id: {node_id}\ntitle: {title}\ntext:\n{truncated}\n"
+            ));
+        }
+
+        let prompt = format!(
+            r#"You generate realistic end-user search questions for document sections.
+
+For EACH section below, write exactly {n} questions a non-expert user might ask.
+Rules:
+- Phrase questions in everyday lay language (how a customer would speak).
+- Do NOT copy the section's wording, jargon, or title phrases.
+- Do NOT invent facts outside the section; stay answerable from that section alone.
+- Return one JSON object only.
+
+Sections:{section_blocks}
+
+Return JSON:
+{{"items":[{{"node_id":"...","questions":["...","..."]}}]}}"#,
+        );
+
+        debug!(
+            sections = sections.len(),
+            questions_per_node = n,
+            "Generating gap-mining questions"
+        );
+
+        let result: GapQuestionsResult = self.extract(&prompt).await.unwrap_or_else(|e| {
+            tracing::warn!("Gap question generation failed: {}", e);
+            GapQuestionsResult { items: vec![] }
+        });
+
+        Ok(result.items)
+    }
+
+    async fn generate_gap_aliases(
+        &self,
+        gaps: &[(String, String, String, String)],
+    ) -> Result<Vec<GapAliasesItem>> {
+        if gaps.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let mut gap_blocks = String::new();
+        for (node_id, title, body, question) in gaps {
+            let truncated: String = body.chars().take(1500).collect();
+            gap_blocks.push_str(&format!(
+                "\n---\nnode_id: {node_id}\ntitle: {title}\nuser_question: {question}\nsection_text:\n{truncated}\n"
+            ));
+        }
+
+        let prompt = format!(
+            r#"A keyword search failed to find the right section for each user question below.
+
+For EACH gap, propose 2-4 short lay-term aliases or paraphrases that bridge the
+user's wording to the section's vocabulary (e.g. "dangerous activities" →
+"occupation, sport or pastime"). Keep each alias short (a phrase, not a sentence).
+Do NOT copy long quotes from the section.
+
+Gaps:{gap_blocks}
+
+Return JSON:
+{{"items":[{{"node_id":"...","aliases":["...","..."]}}]}}"#,
+        );
+
+        debug!(gaps = gaps.len(), "Generating gap-bridging aliases");
+
+        let result: GapAliasesResult = self.extract(&prompt).await.unwrap_or_else(|e| {
+            tracing::warn!("Gap alias generation failed: {}", e);
+            GapAliasesResult { items: vec![] }
+        });
+
+        Ok(result.items)
     }
 
     async fn chunk_document(
