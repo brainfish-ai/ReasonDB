@@ -9,6 +9,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::{debug, info, instrument, warn};
 
+use crate::decisions::DecisionsService;
 use crate::error::Result;
 use crate::llm::{BatchVerifyInput, NodeSummary, ReasoningEngine};
 use crate::model::PageNode;
@@ -178,6 +179,8 @@ pub struct SearchEngine<R: ReasoningEngine + 'static> {
     store: Arc<NodeStore>,
     reasoner: Arc<R>,
     config: SearchConfig,
+    /// Optional Gateway Decisions client for narrow traversal decisions.
+    decisions: Option<Arc<DecisionsService>>,
 }
 
 impl<R: ReasoningEngine + 'static> Clone for SearchEngine<R> {
@@ -186,6 +189,7 @@ impl<R: ReasoningEngine + 'static> Clone for SearchEngine<R> {
             store: Arc::clone(&self.store),
             reasoner: Arc::clone(&self.reasoner),
             config: self.config.clone(),
+            decisions: self.decisions.clone(),
         }
     }
 }
@@ -197,6 +201,7 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
             store,
             reasoner,
             config: SearchConfig::default(),
+            decisions: None,
         }
     }
 
@@ -206,7 +211,14 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
             store,
             reasoner,
             config,
+            decisions: None,
         }
+    }
+
+    /// Attach a Decisions service for traversal (falls back to LLM on errors).
+    pub fn with_decisions(mut self, decisions: Option<Arc<DecisionsService>>) -> Self {
+        self.decisions = decisions;
+        self
     }
 
     /// Access the underlying node store.
@@ -597,20 +609,51 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
                 candidates
             };
 
-            // Increment LLM call count
-            stats.llm_calls.fetch_add(1, Ordering::Relaxed);
+            // Prefer Gateway Decisions for branch selection when configured;
+            // fall back to the LLM path on errors / refusals.
+            let use_decisions = self
+                .decisions
+                .as_ref()
+                .is_some_and(|d| d.config().traversal);
 
-            let decisions = self
-                .reasoner
-                .decide_next_step(query, &context, &capped_candidates, effective_beam)
-                .await?;
-
-            // Filter by confidence threshold
-            let selected: Vec<_> = decisions
-                .into_iter()
-                .filter(|d| d.confidence >= self.config.min_confidence)
-                .take(effective_beam)
-                .collect();
+            let selected = if use_decisions {
+                let svc = self.decisions.as_ref().unwrap();
+                match svc
+                    .decide_traversal(query, &context, &capped_candidates, effective_beam)
+                    .await
+                {
+                    Ok(d) => {
+                        stats.llm_calls.fetch_add(1, Ordering::Relaxed);
+                        d.into_iter()
+                            .filter(|d| d.confidence >= self.config.min_confidence)
+                            .take(effective_beam)
+                            .collect::<Vec<_>>()
+                    }
+                    Err(e) => {
+                        warn!(
+                            error = %e,
+                            "Decisions traversal failed — falling back to LLM decide_next_step"
+                        );
+                        stats.llm_calls.fetch_add(1, Ordering::Relaxed);
+                        self.reasoner
+                            .decide_next_step(query, &context, &capped_candidates, effective_beam)
+                            .await?
+                            .into_iter()
+                            .filter(|d| d.confidence >= self.config.min_confidence)
+                            .take(effective_beam)
+                            .collect()
+                    }
+                }
+            } else {
+                stats.llm_calls.fetch_add(1, Ordering::Relaxed);
+                self.reasoner
+                    .decide_next_step(query, &context, &capped_candidates, effective_beam)
+                    .await?
+                    .into_iter()
+                    .filter(|d| d.confidence >= self.config.min_confidence)
+                    .take(effective_beam)
+                    .collect()
+            };
 
             // Track pruned nodes (saturating to avoid underflow on bad LLM IDs)
             let pruned = children.len().saturating_sub(selected.len());

@@ -46,6 +46,40 @@ pub struct QueryTrace {
     /// Whether expansion was triggered by weak BM25 evidence (vs hit-count)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expansion: Option<ExpansionTrace>,
+    /// Wall-clock per-stage latency (milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_timings: Option<StageTimings>,
+    /// Decisions API cache / call counters for this query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions: Option<DecisionsTrace>,
+}
+
+/// Per-stage wall-clock timings in milliseconds (REASON pipeline).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StageTimings {
+    pub bm25_ms: u64,
+    pub rerank_ms: u64,
+    pub llm_traversal_ms: u64,
+    pub decisions_ms: u64,
+    pub expansion_ms: u64,
+    pub answer_ms: u64,
+    pub ranking_ms: u64,
+    pub structural_ms: u64,
+}
+
+/// Observability for the Decisions decision provider on one query.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DecisionsTrace {
+    pub provider: String,
+    pub model: String,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    pub path_cache_hits: u64,
+    pub path_cache_misses: u64,
+    pub calls: u64,
+    pub input_tokens: u64,
+    pub estimated_cost_usd: Option<f64>,
+    pub fallback_to_llm: bool,
 }
 
 /// Query-expansion decision and signals used for the weak-evidence gate.
@@ -414,6 +448,8 @@ mod tests {
             rerank_cascade: None,
             sufficiency: None,
             expansion: None,
+            stage_timings: None,
+            decisions: None,
         }
     }
 

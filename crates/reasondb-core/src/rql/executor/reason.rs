@@ -13,6 +13,7 @@ use chrono::Utc;
 use futures::future::join_all;
 use tokio::sync::mpsc;
 
+use crate::decisions::try_service_from_env;
 use crate::engine::{SearchConfig, SearchEngine};
 use crate::error::Result;
 use crate::llm::{DocumentSummary, ReasoningEngine};
@@ -27,9 +28,9 @@ use crate::store::NodeStore;
 use crate::text_index::TextIndex;
 use crate::trace::{
     BeamDocumentTrace, BeamReasoningStep, BeamReasoningTrace, Bm25SelectionTrace,
-    DecompositionTrace, DomainContextTrace, ExpansionTrace, FinalResultTrace,
+    DecisionsTrace, DecompositionTrace, DomainContextTrace, ExpansionTrace, FinalResultTrace,
     LeafVerificationTrace, LlmRankingTrace, LlmUsageTrace, QueryTrace, RerankCascadeTrace,
-    StructuralFilterTrace, SubQueryTrace, SufficiencyTrace, TreeGrepScoreTrace,
+    StageTimings, StructuralFilterTrace, SubQueryTrace, SufficiencyTrace, TreeGrepScoreTrace,
 };
 use crate::tree_grep;
 
@@ -156,8 +157,34 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         ..Default::default()
     };
 
-    // Create search engine for deep reasoning
-    let engine = SearchEngine::with_config(store.clone(), reasoner.clone(), config);
+    let retrieval_cfg = ReasonRetrievalConfig::from_env();
+    let decisions = try_service_from_env();
+    let mut stage_timings = StageTimings::default();
+    let mut decisions_fallback = false;
+
+    // Create search engine for deep reasoning (optional Decisions traversal).
+    let engine = SearchEngine::with_config(store.clone(), reasoner.clone(), config)
+        .with_decisions(decisions.clone());
+
+    // Path-cache corpus fingerprint (invalidates on re-ingest / version change).
+    if let Some(svc) = decisions.as_ref() {
+        if svc.config().path_cache_enabled {
+            if let Ok(docs) = store.list_documents() {
+                let fps: Vec<(String, String)> = docs
+                    .iter()
+                    .filter(|d| d.table_id == table_id)
+                    .map(|d| {
+                        let ver = d
+                            .version
+                            .clone()
+                            .unwrap_or_else(|| d.updated_at.timestamp_millis().to_string());
+                        (d.id.clone(), ver)
+                    })
+                    .collect();
+                svc.bump_corpus(&table_id, &fps);
+            }
+        }
+    }
 
     // ---------------------------------------------------------------
     // PHASE 0: Query Decomposition (weak-evidence gate)
@@ -171,7 +198,6 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     // A 15-second timeout bounds cold-path latency.
     // ---------------------------------------------------------------
 
-    let retrieval_cfg = ReasonRetrievalConfig::from_env();
 
     let table = store.get_table(&table_id).ok().flatten();
     let domain_context: Option<DomainContext> = table.as_ref().map(|t| {
@@ -217,8 +243,10 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     .await;
 
     // Step 0a: BM25 pre-filter — run original query before calling the LLM.
+    let bm25_start = std::time::Instant::now();
     let orig_candidates =
         get_candidates(store, query, reason_query, text_index, &table_id).unwrap_or_default();
+    stage_timings.bm25_ms = bm25_start.elapsed().as_millis() as u64;
     let orig_candidate_count = orig_candidates.len();
     let top_bm25_score = orig_candidates
         .iter()
@@ -228,6 +256,107 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     let term_coverage = query_term_coverage(reason_query, &coverage_text);
     let weak = evidence_is_weak(top_bm25_score, term_coverage, &retrieval_cfg);
 
+    // Optional Decisions expand-gate: ask whether passages already answer the
+    // query. High probability → skip expansion even if BM25 looked weak.
+    let expand_gate_cfg = decisions
+        .as_ref()
+        .map(|d| d.config().expand_gate)
+        .unwrap_or(false);
+    let mut should_expand = retrieval_cfg.query_expand && weak;
+    let mut expand_gate_reason: Option<String> = None;
+
+    // Speculative LLM rewrite started alongside the expand-gate (when enabled).
+    let mut speculative_sqs: Option<Vec<SubQuery>> = None;
+
+    if should_expand && expand_gate_cfg {
+        if let Some(svc) = decisions.as_ref() {
+            let gate_start = std::time::Instant::now();
+            let speculative = svc.config().speculative_expansion;
+            let passages = coverage_text.clone();
+
+            if speculative {
+                let (gate_result, decomp_result) = tokio::join!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_millis(svc.config().timeout_ms),
+                        svc.expand_gate(reason_query, &passages),
+                    ),
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(15),
+                        reasoner.decompose_query(reason_query, domain_context.as_ref()),
+                    ),
+                );
+                stage_timings.decisions_ms = stage_timings
+                    .decisions_ms
+                    .saturating_add(gate_start.elapsed().as_millis() as u64);
+                match gate_result {
+                    Ok(Ok(p)) if p >= svc.config().expand_gate_threshold => {
+                        should_expand = false;
+                        expand_gate_reason = Some(format!(
+                            "decisions expand-gate skipped expansion (p={p:.2} >= {:.2})",
+                            svc.config().expand_gate_threshold
+                        ));
+                    }
+                    Ok(Ok(p)) => {
+                        expand_gate_reason = Some(format!(
+                            "decisions expand-gate triggered expansion (p={p:.2} < {:.2})",
+                            svc.config().expand_gate_threshold
+                        ));
+                        if let Ok(Ok(sqs)) = decomp_result {
+                            speculative_sqs = Some(sqs);
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        decisions_fallback = true;
+                        tracing::warn!(error = %e, "Decisions expand-gate failed — using BM25 heuristic");
+                        if let Ok(Ok(sqs)) = decomp_result {
+                            speculative_sqs = Some(sqs);
+                        }
+                    }
+                    Err(_) => {
+                        decisions_fallback = true;
+                        tracing::warn!("Decisions expand-gate timed out — using BM25 heuristic");
+                        if let Ok(Ok(sqs)) = decomp_result {
+                            speculative_sqs = Some(sqs);
+                        }
+                    }
+                }
+            } else {
+                let gate_result = tokio::time::timeout(
+                    std::time::Duration::from_millis(svc.config().timeout_ms),
+                    svc.expand_gate(reason_query, &passages),
+                )
+                .await;
+                stage_timings.decisions_ms = stage_timings
+                    .decisions_ms
+                    .saturating_add(gate_start.elapsed().as_millis() as u64);
+                match gate_result {
+                    Ok(Ok(p)) if p >= svc.config().expand_gate_threshold => {
+                        should_expand = false;
+                        expand_gate_reason = Some(format!(
+                            "decisions expand-gate skipped expansion (p={p:.2} >= {:.2})",
+                            svc.config().expand_gate_threshold
+                        ));
+                    }
+                    Ok(Ok(p)) => {
+                        expand_gate_reason = Some(format!(
+                            "decisions expand-gate triggered expansion (p={p:.2} < {:.2})",
+                            svc.config().expand_gate_threshold
+                        ));
+                    }
+                    Ok(Err(e)) => {
+                        decisions_fallback = true;
+                        tracing::warn!(error = %e, "Decisions expand-gate failed — using BM25 heuristic");
+                    }
+                    Err(_) => {
+                        decisions_fallback = true;
+                        tracing::warn!("Decisions expand-gate timed out — using BM25 heuristic");
+                    }
+                }
+            }
+        }
+    }
+
+    let expansion_start = std::time::Instant::now();
     let (mut sub_queries, expansion_trace) = if !retrieval_cfg.query_expand {
         (
             Vec::new(),
@@ -239,24 +368,41 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
                 expansion_query_count: 0,
             },
         )
-    } else if !weak {
+    } else if !should_expand {
         tracing::info!(
             orig_candidate_count,
             top_bm25_score,
             term_coverage,
             reason_query = %reason_query,
-            "REASON Phase 0: skipped LLM decomposition (strong BM25 evidence)"
+            "REASON Phase 0: skipped LLM decomposition (strong evidence or expand-gate)"
         );
         (
             Vec::new(),
             ExpansionTrace {
                 expanded: false,
-                reason: format!(
-                    "strong evidence (top_bm25={top_bm25_score:.2}, coverage={term_coverage:.2})"
-                ),
+                reason: expand_gate_reason.unwrap_or_else(|| {
+                    format!(
+                        "strong evidence (top_bm25={top_bm25_score:.2}, coverage={term_coverage:.2})"
+                    )
+                }),
                 top_bm25_score,
                 term_coverage,
                 expansion_query_count: 0,
+            },
+        )
+    } else if let Some(sqs) = speculative_sqs {
+        let count = sqs.len();
+        let reason = expand_gate_reason.unwrap_or_else(|| {
+            format!("weak evidence (top_bm25={top_bm25_score:.2}, coverage={term_coverage:.2})")
+        });
+        (
+            sqs,
+            ExpansionTrace {
+                expanded: count > 0,
+                reason: format!("{reason} [speculative rewrite]"),
+                top_bm25_score,
+                term_coverage,
+                expansion_query_count: count,
             },
         )
     } else {
@@ -265,7 +411,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
             top_bm25_score,
             term_coverage,
             reason_query = %reason_query,
-            "REASON Phase 0: weak BM25 evidence — running LLM expansion"
+            "REASON Phase 0: weak evidence — running LLM expansion"
         );
         let decompose_result = tokio::time::timeout(
             std::time::Duration::from_secs(15),
@@ -293,19 +439,21 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
             }
         };
         let count = sqs.len();
+        let reason = expand_gate_reason.unwrap_or_else(|| {
+            format!("weak evidence (top_bm25={top_bm25_score:.2}, coverage={term_coverage:.2})")
+        });
         (
             sqs,
             ExpansionTrace {
                 expanded: count > 0,
-                reason: format!(
-                    "weak evidence (top_bm25={top_bm25_score:.2}, coverage={term_coverage:.2})"
-                ),
+                reason,
                 top_bm25_score,
                 term_coverage,
                 expansion_query_count: count,
             },
         )
     };
+    stage_timings.expansion_ms = expansion_start.elapsed().as_millis() as u64;
 
     tracing::info!(
         sub_query_count = sub_queries.len(),
@@ -451,6 +599,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     )
     .await;
 
+    let structural_start = std::time::Instant::now();
     // Original query terms (weight 1.0) + expansion synonyms (lower weight).
     let expansion_texts: Vec<String> = sub_queries.iter().map(|sq| sq.text.clone()).collect();
     let weighted_terms = merge_weighted_terms(
@@ -477,6 +626,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
             scores: vec![],
         };
     }
+    stage_timings.structural_ms = structural_start.elapsed().as_millis() as u64;
 
     tracing::info!(
         filtered_count = candidates.len(),
@@ -514,6 +664,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     let skip_threshold = target_docs + (target_docs / 2).max(2);
     let skipped_llm = phase3_input_count <= skip_threshold;
 
+    let ranking_start = std::time::Instant::now();
     let (ranked_candidates, phase3_rankings) = rank_documents_by_summary_with_trace(
         store,
         candidates,
@@ -522,6 +673,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         &reasoner,
     )
     .await;
+    stage_timings.ranking_ms = ranking_start.elapsed().as_millis() as u64;
 
     let phase3_trace = LlmRankingTrace {
         input_count: phase3_input_count,
@@ -564,6 +716,7 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     // PHASE 4: Deep LLM reasoning — passes sub-queries so Phase 4 can
     // verify sub-query BM25 hits with the vocabulary-matched query text.
     // ---------------------------------------------------------------
+    let answer_start = std::time::Instant::now();
     let (mut all_matches, mut total_llm_calls, mut docs_processed, beam_doc_traces, cascade_stats) =
         execute_parallel_reasoning_with_trace(
             &engine,
@@ -575,6 +728,29 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
             &progress_tx,
         )
         .await;
+    let phase4_elapsed = answer_start.elapsed().as_millis() as u64;
+    // Phase 4 wall time covers traversal + verify. When Decisions owns
+    // traversal, attribute LLM traversal as 0 and keep answer_ms as the
+    // full phase-4 cost (verify still uses the LLM).
+    if decisions.as_ref().is_some_and(|d| d.config().traversal) {
+        stage_timings.llm_traversal_ms = 0;
+    } else {
+        stage_timings.llm_traversal_ms = phase4_elapsed;
+    }
+    stage_timings.answer_ms = phase4_elapsed;
+    if let Some(svc) = decisions.as_ref() {
+        let snap = svc.client().usage_tracker().snapshot();
+        let decisions_call_ms: u64 = snap
+            .records
+            .iter()
+            .filter(|r| r.kind == crate::llm::LlmCallKind::Decision)
+            .map(|r| (r.duration_secs * 1000.0) as u64)
+            .sum();
+        // Prefer summed call durations when available (accounts for concurrency).
+        if decisions_call_ms > stage_timings.decisions_ms {
+            stage_timings.decisions_ms = decisions_call_ms;
+        }
+    }
 
     let mut phase4_trace = BeamReasoningTrace {
         documents_processed: docs_processed,
@@ -592,14 +768,55 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         reason: String::new(),
     };
 
-    // Cheap sufficiency gate (reuses verifier confidence; no extra LLM call when clear).
+    // Sufficiency gate: Decisions predicate when configured, else verifier confidence.
     if retrieval_cfg.sufficiency_check {
         let best_confidence = all_matches
             .iter()
             .map(|m| m.confidence.unwrap_or(0.0))
             .fold(0.0_f32, f32::max);
-        let sufficient =
+        let mut sufficient =
             !all_matches.is_empty() && clearly_sufficient(best_confidence, None, &retrieval_cfg);
+
+        let decisions_sufficiency = decisions
+            .as_ref()
+            .is_some_and(|d| d.config().sufficiency);
+        if decisions_sufficiency && !sufficient {
+            if let Some(svc) = decisions.as_ref() {
+                let passages: String = all_matches
+                    .iter()
+                    .flat_map(|m| m.matched_nodes.iter().map(|n| n.content.as_str()))
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .join("\n---\n");
+                let t0 = std::time::Instant::now();
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(svc.config().timeout_ms),
+                    svc.check_sufficiency(reason_query, &passages),
+                )
+                .await
+                {
+                    Ok(Ok(p)) => {
+                        sufficient = p >= svc.config().sufficiency_threshold;
+                        sufficiency_trace.reason = format!(
+                            "decisions sufficiency p={p:.2} (threshold={:.2})",
+                            svc.config().sufficiency_threshold
+                        );
+                    }
+                    Ok(Err(e)) => {
+                        decisions_fallback = true;
+                        tracing::warn!(error = %e, "Decisions sufficiency failed — using confidence heuristic");
+                    }
+                    Err(_) => {
+                        decisions_fallback = true;
+                        tracing::warn!("Decisions sufficiency timed out — using confidence heuristic");
+                    }
+                }
+                stage_timings.decisions_ms = stage_timings
+                    .decisions_ms
+                    .saturating_add(t0.elapsed().as_millis() as u64);
+            }
+        }
+
         sufficiency_trace.checked = true;
         sufficiency_trace.best_confidence = best_confidence;
         sufficiency_trace.sufficient = sufficient;
@@ -768,7 +985,52 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         None
     };
 
-    let llm_usage = reasoner_usage_snapshot(reasoner.as_ref());
+    let mut llm_usage = reasoner_usage_snapshot(reasoner.as_ref());
+    // Fold Decisions usage into the query token/cost totals.
+    if let Some(svc) = decisions.as_ref() {
+        let dsnap = svc.client().usage_tracker().snapshot();
+        if dsnap.calls > 0 {
+            match llm_usage.as_mut() {
+                Some(u) => {
+                    u.calls = u.calls.saturating_add(dsnap.calls);
+                    u.input_tokens = u.input_tokens.saturating_add(dsnap.input_tokens);
+                    u.output_tokens = u.output_tokens.saturating_add(dsnap.output_tokens);
+                    if let Some(c) = dsnap.estimated_cost_usd {
+                        u.estimated_cost_usd = Some(u.estimated_cost_usd.unwrap_or(0.0) + c);
+                    }
+                }
+                None => {
+                    llm_usage = Some(LlmUsageTrace {
+                        calls: dsnap.calls,
+                        input_tokens: dsnap.input_tokens,
+                        output_tokens: dsnap.output_tokens,
+                        estimated_cost_usd: dsnap.estimated_cost_usd,
+                    });
+                }
+            }
+        }
+    }
+
+    let decisions_trace = decisions.as_ref().map(|svc| {
+        let cache = svc.client().cache_stats();
+        let dsnap = svc.client().usage_tracker().snapshot();
+        let (path_hits, path_misses) = svc
+            .path_cache()
+            .map(|p| (p.hits(), p.misses()))
+            .unwrap_or((0, 0));
+        DecisionsTrace {
+            provider: "decisions".into(),
+            model: svc.config().model.clone(),
+            cache_hits: cache.hits,
+            cache_misses: cache.misses,
+            path_cache_hits: path_hits,
+            path_cache_misses: path_misses,
+            calls: dsnap.calls,
+            input_tokens: dsnap.input_tokens,
+            estimated_cost_usd: dsnap.estimated_cost_usd,
+            fallback_to_llm: decisions_fallback,
+        }
+    });
 
     send_progress(
         &progress_tx,
@@ -891,6 +1153,8 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
             None
         },
         expansion: Some(expansion_trace),
+        stage_timings: Some(stage_timings),
+        decisions: decisions_trace,
     };
 
     if let Err(e) = store.save_trace(&trace) {
