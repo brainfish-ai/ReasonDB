@@ -269,6 +269,13 @@ Built-in defaults (override with `REASONDB_MODEL`):
 | `AI_GATEWAY_API_KEY` | Preferred key for `gateway` (then `VERCEL_TEAM_TOKEN`, then `REASONDB_LLM_API_KEY`) |
 | `REASONDB_MODEL` | Optional model override (Gateway uses provider-prefixed ids, e.g. `openai/gpt-6-luna`) |
 | `REASONDB_CHUNK_STRATEGY` | Ingest chunking; default **`markdown_aware`** (`agentic` is opt-in) |
+| `REASONDB_DECISION_PROVIDER` | `llm` (default) or `decisions`: route traversal / sufficiency / expand-gate decisions to a Decisions model via the AI Gateway (same `AI_GATEWAY_API_KEY`) |
+| `REASONDB_DECISION_MODEL` | Decisions model id (default `typesafe-ai/jev-1.14.0`) |
+| `REASONDB_DECISION_CONCURRENCY` | Max concurrent decision requests (default `8`) |
+| `REASONDB_SPECULATIVE_EXPANSION` | Start expansion while the expand-gate is in flight (default off) |
+| `REASONDB_DECISION_CACHE` / `REASONDB_PATH_CACHE` | Decision-answer cache (default on) / reasoning-path cache (default off) |
+
+See [Configuration](docs/guides/configuration.mdx) for per-step toggles, thresholds, and cache sizing.
 
 Example with Vercel AI Gateway:
 
