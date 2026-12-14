@@ -1,0 +1,42 @@
+{
+  "note": "Current main defaults after PR #58 (expand ON, ingest aliases ON, sufficiency OFF, cascade OFF). Copied from commit 1482e20 cell A on cursor/gap-driven-alias-mining-0428 (pr59-gap-aliases/A). Ingest cost is from the shared PR #58 alias ingest ($0.262); this cell reused that cache so ingest_cost in the cell JSON is 0.",
+  "source_commit": "1482e20ae0baef26d04fa07769d84c3eee7992c6",
+  "source_path": "benches/results/pr59-gap-aliases/A/",
+  "eval": "tutorials/data/insurance/eval/insurance_reason_eval.json",
+  "model": "openai/gpt-6-luna",
+  "cascade": false,
+  "defaults": {
+    "REASONDB_QUERY_EXPAND": true,
+    "REASONDB_INGEST_ALIASES": true,
+    "REASONDB_SUFFICIENCY_CHECK": false,
+    "REASONDB_SUFFICIENCY_RETRY": false,
+    "REASONDB_RERANK_CASCADE": false
+  },
+  "passed": "63/68",
+  "term_recall": "86.9%",
+  "gold_recall_at_5": "73.0%",
+  "llm_judge": "47%",
+  "paraphrase": "13/14",
+  "abstain": "7/9",
+  "domain": "32/33",
+  "legacy": "11/12",
+  "llm_calls": 501,
+  "query_cost_usd": 0.221,
+  "p50_s": 7.5,
+  "p95_s": 11.0,
+  "ingest_cost_usd_with_aliases": 0.262,
+  "baseline_pr58_all_features_off": {
+    "source": "benches/results/pr58-recall-eval-2026-12-14.json",
+    "passed": "57/68",
+    "term_recall": "79%",
+    "gold_at_5_non_abstain": "63%",
+    "judge_non_abstain": "38%",
+    "paraphrase": "8/14",
+    "abstain": "8/9",
+    "llm_calls": 434,
+    "query_cost_usd": 0.206,
+    "p50_s": 5.2,
+    "p95_s": 8.3,
+    "ingest_cost_usd": 0.24
+  }
+}
