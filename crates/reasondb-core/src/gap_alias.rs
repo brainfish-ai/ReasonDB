@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use futures::future::join_all;
 use tracing::{debug, info, warn};
 
 use crate::error::Result;
@@ -27,6 +28,8 @@ const GAP_BATCH_SIZE: usize = 8;
 const SECTION_TEXT_CHARS: usize = 2000;
 /// BM25 candidate pool before rerank (multiple of top-k).
 const BM25_CANDIDATE_MULT: usize = 4;
+/// Max in-flight LLM batch calls per phase (question gen / alias gen).
+const GAP_LLM_CONCURRENCY: usize = 8;
 
 /// Counters for gap-driven alias mining (logged + Prometheus).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -92,25 +95,38 @@ pub async fn mine_gap_aliases<R: ReasoningEngine>(
 
     // --- Phase 1: batch-generate synthetic questions ---
     let mut questions_by_node: HashMap<String, Vec<String>> = HashMap::new();
-    for chunk in leaves.chunks(GAP_BATCH_SIZE) {
-        let sections: Vec<(String, String, String)> = chunk
-            .iter()
-            .map(|n| {
-                let body = n
-                    .content
-                    .as_deref()
-                    .unwrap_or("")
-                    .chars()
-                    .take(SECTION_TEXT_CHARS)
-                    .collect::<String>();
-                (n.id.clone(), n.title.clone(), body)
-            })
-            .collect();
-
-        match reasoner
-            .generate_gap_questions(&sections, config.gap_questions_per_node)
-            .await
-        {
+    let question_batches: Vec<Vec<(String, String, String)>> = leaves
+        .chunks(GAP_BATCH_SIZE)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(|n| {
+                    let body = n
+                        .content
+                        .as_deref()
+                        .unwrap_or("")
+                        .chars()
+                        .take(SECTION_TEXT_CHARS)
+                        .collect::<String>();
+                    (n.id.clone(), n.title.clone(), body)
+                })
+                .collect()
+        })
+        .collect();
+    let per_node = config.gap_questions_per_node;
+    let mut question_results = Vec::with_capacity(question_batches.len());
+    for window in question_batches.chunks(GAP_LLM_CONCURRENCY) {
+        question_results.extend(
+            join_all(
+                window
+                    .iter()
+                    .map(|sections| reasoner.generate_gap_questions(sections, per_node)),
+            )
+            .await,
+        );
+    }
+    for res in question_results {
+        match res {
             Ok(items) => {
                 for item in items {
                     if item.questions.is_empty() {
@@ -182,9 +198,21 @@ pub async fn mine_gap_aliases<R: ReasoningEngine>(
 
     // --- Phase 3: batch-generate bridging aliases for gaps ---
     let mut aliases_by_node: HashMap<String, Vec<String>> = HashMap::new();
-    for chunk in gaps.chunks(GAP_BATCH_SIZE) {
-        let gap_inputs: Vec<(String, String, String, String)> = chunk.to_vec();
-        match reasoner.generate_gap_aliases(&gap_inputs).await {
+    let gap_batches: Vec<&[(String, String, String, String)]> =
+        gaps.chunks(GAP_BATCH_SIZE).collect();
+    let mut alias_results = Vec::with_capacity(gap_batches.len());
+    for window in gap_batches.chunks(GAP_LLM_CONCURRENCY) {
+        alias_results.extend(
+            join_all(
+                window
+                    .iter()
+                    .map(|chunk| reasoner.generate_gap_aliases(chunk)),
+            )
+            .await,
+        );
+    }
+    for res in alias_results {
+        match res {
             Ok(items) => {
                 for item in items {
                     if item.aliases.is_empty() {
@@ -302,6 +330,17 @@ fn leaf_index_text(node: &PageNode) -> String {
     }
 }
 
+/// Replace everything except letters/digits with spaces (safe for the BM25 query parser).
+fn plain_words(query: &str) -> String {
+    query
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// BM25 + local reranker candidate stage (no answer generation).
 /// Returns true when `source_node_id` appears in the reranked top-k.
 fn section_in_top_k(
@@ -313,7 +352,11 @@ fn section_in_top_k(
     top_k: usize,
 ) -> bool {
     let limit = top_k.saturating_mul(BM25_CANDIDATE_MULT).max(top_k);
-    let bm25 = match text_index.search(query, limit, Some(table_id)) {
+    // The tantivy query parser rejects punctuation such as apostrophes ("I'm"), so
+    // probe with a plain-word version of the question. Otherwise every such question
+    // would be miscounted as a vocabulary gap.
+    let plain = plain_words(query);
+    let bm25 = match text_index.search(&plain, limit, Some(table_id)) {
         Ok(hits) => hits,
         Err(e) => {
             warn!(error = %e, query, "gap probe BM25 search failed");
@@ -383,6 +426,14 @@ fn reindex_document_nodes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_words_strips_punctuation_that_breaks_the_query_parser() {
+        assert_eq!(
+            plain_words("If I'm still disabled, could I get benefits?"),
+            "If I m still disabled could I get benefits"
+        );
+    }
     use crate::llm::{
         GapAliasesItem, GapQuestionsItem, NodeSummary, ReasoningEngine, SummarizationContext,
         TraversalDecision, VerificationResult,
