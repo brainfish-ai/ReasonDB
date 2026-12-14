@@ -1011,21 +1011,25 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         }
     }
 
-    let decisions_trace = decisions.as_ref().zip(decisions_baseline.as_ref()).map(|(svc, baseline)| {
-        let delta = svc.delta_since(baseline);
-        DecisionsTrace {
-            provider: "decisions".into(),
-            model: svc.config().model.clone(),
-            cache_hits: delta.cache.hits,
-            cache_misses: delta.cache.misses,
-            path_cache_hits: delta.path_hits,
-            path_cache_misses: delta.path_misses,
-            calls: delta.usage.calls,
-            input_tokens: delta.usage.input_tokens,
-            estimated_cost_usd: delta.usage.estimated_cost_usd,
-            fallback_to_llm: decisions_fallback,
-        }
-    });
+    let decisions_trace =
+        decisions
+            .as_ref()
+            .zip(decisions_baseline.as_ref())
+            .map(|(svc, baseline)| {
+                let delta = svc.delta_since(baseline);
+                DecisionsTrace {
+                    provider: "decisions".into(),
+                    model: svc.config().model.clone(),
+                    cache_hits: delta.cache.hits,
+                    cache_misses: delta.cache.misses,
+                    path_cache_hits: delta.path_hits,
+                    path_cache_misses: delta.path_misses,
+                    calls: delta.usage.calls,
+                    input_tokens: delta.usage.input_tokens,
+                    estimated_cost_usd: delta.usage.estimated_cost_usd,
+                    fallback_to_llm: decisions_fallback,
+                }
+            });
 
     send_progress(
         &progress_tx,

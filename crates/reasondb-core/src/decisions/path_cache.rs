@@ -234,12 +234,8 @@ mod tests {
         assert!(cache
             .get_doc("Waiting  Period", "tbl", "d1", "v1")
             .is_some());
-        assert!(cache
-            .get_doc("waiting period", "tbl", "d1", "v2")
-            .is_none());
+        assert!(cache.get_doc("waiting period", "tbl", "d1", "v2").is_none());
         cache.invalidate();
-        assert!(cache
-            .get_doc("waiting period", "tbl", "d1", "v1")
-            .is_none());
+        assert!(cache.get_doc("waiting period", "tbl", "d1", "v1").is_none());
     }
 }

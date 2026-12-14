@@ -736,10 +736,9 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
                             .reasoner
                             .decide_next_step(query, &context, &capped_candidates, effective_beam)
                             .await?;
-                        stats.traversal_decision_ms.fetch_add(
-                            t0.elapsed().as_millis() as u64,
-                            Ordering::Relaxed,
-                        );
+                        stats
+                            .traversal_decision_ms
+                            .fetch_add(t0.elapsed().as_millis() as u64, Ordering::Relaxed);
                         decisions
                             .into_iter()
                             .filter(|d| d.confidence >= self.config.min_confidence)
