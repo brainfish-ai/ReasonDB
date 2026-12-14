@@ -155,3 +155,9 @@ Files: `RESULTS-llm-gateway-20261213T232930Z.md` (luna run A + gpt-4o), `RESULTS
 - **Case #9** (pre-existing mental health) passes on calibrated runs (was weak on gpt-4o at 0.55).
 - One-case swings (e.g. luna run A vs B on case #11) are run-to-run noise.
 - Luna often escalates more than gpt-4o because its ingest summaries score lower under the same threshold.
+
+### Expanded eval (68 cases) and cache bypass
+
+The default insurance harness loads `tutorials/data/insurance/eval/insurance_reason_eval.json` (≥60 cases). The historical 12 queries remain as the `legacy: true` prefix (`LEGACY_ONLY=1` / `--legacy-only`). The matrix helper reports term recall, gold recall@k, optional judge score, abstention accuracy, LLM calls, cost, and latency.
+
+**Query-cache note:** `POST /v1/query` accepts `"nocache": true`. The insurance bench always sets it. Matrix cells also start a fresh server process (empty in-memory cache). Within a cell the 12/68 queries are unique, so the historical gpt-4o **p50 0.94 s** figure is not explained by query-cache hits; treat it as genuine model/path latency for that suite.

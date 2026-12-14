@@ -20,7 +20,9 @@
 #   AI_GATEWAY_API_KEY / VERCEL_TEAM_TOKEN  required
 #   GATEWAY_MODEL_NEW   default openai/gpt-6-luna (ReasonDB cheap default)
 #   GATEWAY_MODEL_OLD   default openai/gpt-4o
-#   CASE_LIMIT          max insurance cases (default: all)
+#   CASE_LIMIT          max insurance cases (default: all of the 68+ eval file)
+#   LEGACY_ONLY=1       only the historical 12-case subset
+#   JUDGE=1             enable optional cheap LLM-judge scores
 #   SPEND_CAP_USD       abort matrix early if estimated spend exceeds this
 #   PORT                server port (default 4455)
 #   SKIP_BUILD=1        skip cargo build
@@ -30,6 +32,9 @@
 #   INGEST_CACHE_DIR    per-model ingested DB cache (default /workspace/reasondb-bench-ingest-cache).
 #                       Every fresh ingest is saved here as <model>/{reasondb.redb,ingest.json}.
 #                       Set SAVE_INGEST=0 to disable saving.
+#
+# The insurance harness always sends nocache=true so p50/p95 are not inflated by
+# query-cache hits. Fresh server processes per cell already start with an empty cache.
 
 set -euo pipefail
 
@@ -176,6 +181,13 @@ run_one() {
   if [[ -n "$CASE_LIMIT" ]]; then
     extra+=(--case-limit "$CASE_LIMIT")
   fi
+  if [[ "${LEGACY_ONLY:-0}" == "1" ]]; then
+    extra+=(--legacy-only)
+  fi
+  if [[ "${JUDGE:-0}" == "1" ]]; then
+    extra+=(--judge)
+  fi
+  extra+=(--eval-file "$ROOT/tutorials/data/insurance/eval/insurance_reason_eval.json")
   set +e
   ./target/release/reasondb-bench-insurance \
     --base-url "$BASE_URL" \
