@@ -75,6 +75,22 @@ REASONDB_INGEST_ALIASES=0 CELLS="new:false:gap" JUDGE=1 \
   ./scripts/bench_llm_gateway.sh
 ```
 
+### Gap-mining benchmark (2026-12-14, gpt-6-luna, 68-case eval, single run per cell)
+
+Cascade off, sufficiency check off, query expansion on, judge on. Raw output: `benches/results/pr59-gap-aliases/{A,B,C}/`.
+
+| Cell | Pass | Term recall | Gold@5 | Judge | Paraphrase | Abstain | Domain | Case #5 | LLM calls | Query cost | p50 / p95 | Ingest cost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A. control (blanket aliases) | 63/68 | 86.9% | 73.0% | 47% | 13/14 | 7/9 | 32/33 | fail | 501 | $0.221 | 7.5 s / 11.0 s | $0.262 (cached, PR #58 ingest) |
+| B. gap + blanket | 61/68 | 84.8% | 65.7% | 63% | 13/14 | 5/9 | 32/33 | fail | 274 | $0.108 | 3.7 s / 5.7 s | $0.751 |
+| C. gap only | 59/68 | 81.1% | 63.5% | 63% | 12/14 | 5/9 | 31/33 | fail | 272 | $0.107 | 3.9 s / 6.3 s | $0.736 |
+
+Gap mining (B / C): 5,775 / 5,769 synthetic questions, 4,273 / 4,320 counted as retrieval gaps (about 74%), 12,113 / 12,302 aliases added (about 6.3 per section on top of the existing ones). Ingest took about 15 min (B) with concurrent LLM batches.
+
+Takeaways: gap mining did **not** improve pass rate, term recall, Gold@5 or paraphrase accuracy over the blanket-alias control. It lowered abstention accuracy (7/9 to 5/9, because off-topic questions now find lexical matches) and cut query-time LLM calls by about 45% because BM25 evidence looks "strong" and weak-evidence expansion fires far less (49 to 7 of 68 queries). The LLM judge score rose (non-abstain cases about 43% to 64%) even though Gold@5 fell. Each cell is one run, so differences of 1-2 cases are noise. Gap mining roughly triples ingest cost versus blanket aliases alone and is not recommended on by default.
+
+Fixes made while benchmarking: gap-mining LLM batches now run up to 8 concurrently (they were strictly sequential, so a 4-document ingest ran past 30 minutes), and the BM25 probe strips punctuation (apostrophes such as "I'm" failed to parse and were miscounted as gaps).
+
 ## Quick start (non-LLM)
 
 ```bash
