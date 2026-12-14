@@ -363,7 +363,7 @@ fn cheap_llm_judge(
     let body = json!({
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": 8,
+        "max_tokens": 1024,
         "temperature": 0
     });
     let mut req = client.post(format!("{}/chat/completions", base.trim_end_matches('/')));
@@ -428,12 +428,17 @@ fn main() -> Result<()> {
     let mut cascade_rates: Vec<f64> = Vec::new();
     let mut traces_fetched = 0u64;
     let mut cache_hits = 0u64;
+    let mut tr_expanded = 0u64;
+    let mut tr_suff_checked = 0u64;
+    let mut tr_retried = 0u64;
+    let mut tr_suff_abstained = 0u64;
 
     for (i, test) in cases.iter().enumerate() {
         let idx = i + 1;
         let rql = format!(
             "SELECT * FROM {} REASON '{}' LIMIT 5",
-            args.table, test.query
+            args.table,
+            test.query.replace('\\', "\\\\").replace('\'', "\\'")
         );
         let t0 = Instant::now();
         match request(
@@ -521,11 +526,42 @@ fn main() -> Result<()> {
                     if abstained { "Y" } else { "n" }
                 );
 
+                let mut trace_info = Value::Null;
                 if let Some(tid) = resp.body.get("trace_id").and_then(|v| v.as_str()) {
                     let trace_url = format!("{base}/v1/tables/{}/traces/{tid}", args.table_id);
                     if let Ok(tr) = request(&client, "GET", &trace_url, None) {
                         if (200..300).contains(&tr.status) {
                             traces_fetched += 1;
+                            let ex = tr
+                                .body
+                                .pointer("/expansion/expanded")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let sc = tr
+                                .body
+                                .pointer("/sufficiency/checked")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let rt = tr
+                                .body
+                                .pointer("/sufficiency/retried")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let sa = tr
+                                .body
+                                .pointer("/sufficiency/abstained")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            tr_expanded += ex as u64;
+                            tr_suff_checked += sc as u64;
+                            tr_retried += rt as u64;
+                            tr_suff_abstained += sa as u64;
+                            trace_info = json!({
+                                "expanded": ex, "sufficiency_checked": sc, "retried": rt, "suff_abstained": sa,
+                                "llm_calls": tr.body.pointer("/llm_usage/calls").and_then(|v| v.as_u64()),
+                                "expansion_reason": tr.body.pointer("/expansion/reason"),
+                                "sufficiency_reason": tr.body.pointer("/sufficiency/reason"),
+                            });
                             if let Some(c) = tr.body.get("rerank_cascade") {
                                 if c.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
                                     cascade_candidates +=
@@ -578,7 +614,8 @@ fn main() -> Result<()> {
                         "judge_score": judge_score,
                         "abstained": abstained,
                         "expect_abstain": test.expect_abstain,
-                        "pass": pass
+                        "pass": pass,
+                        "trace": trace_info
                     }));
                 if !pass {
                     failures.push((idx, test.query.clone(), n_results, term_score));
@@ -852,6 +889,10 @@ fn main() -> Result<()> {
             "output_tokens": total_output_tokens,
             "estimated_cost_usd": if cost_samples > 0 { Some(total_estimated_cost) } else { None::<f64> },
             "traces_fetched": traces_fetched,
+            "expanded_queries": tr_expanded,
+            "sufficiency_checked_queries": tr_suff_checked,
+            "retried_queries": tr_retried,
+            "sufficiency_abstained_queries": tr_suff_abstained,
             "rerank_candidates": cascade_candidates,
             "rerank_escalated": cascade_escalated,
             "escalation_rate": if cascade_candidates > 0 { Some(cascade_escalated as f64 / cascade_candidates as f64) } else { None::<f64> },

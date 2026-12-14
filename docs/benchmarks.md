@@ -34,6 +34,32 @@ Per-model defaults: **6.5** for `bge-reranker-v2-m3`, **0.55** for `bge-reranker
 
 Why cascade does not win here: escalation returns to base-reranker levels, every cascade-on cell is slower on CPU-only hardware, and accepting nodes by raw logit ≥ `min_confidence` (0.3) over-accepts vs the LLM. A second accept threshold (or probability calibration) is future work.
 
+## Recall eval: expansion, aliases, sufficiency (PR #58, 2026-12-14)
+
+68-case eval (`tutorials/data/insurance/eval/insurance_reason_eval.json`: 12 legacy, 14 paraphrase, 9 abstain, 33 other), `openai/gpt-6-luna` through the Vercel AI Gateway, cascade off, `nocache=true`, `JUDGE=1` (luna as judge), one run per cell. Costs are gateway list prices (luna: $0.10/M input, $0.50/M output). Flags: `REASONDB_QUERY_EXPAND`, `REASONDB_INGEST_ALIASES`, `REASONDB_SUFFICIENCY_CHECK`, `REASONDB_SUFFICIENCY_RETRY`.
+
+| Cell | Pass | Term recall | Gold@5 (non-abstain) | Judge (non-abstain) | Paraphrase | Abstain | Case #5 | LLM calls | Query cost | p50 / p95 | Retried | Returned nothing / abstained | Queries expanded |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Baseline (all four flags off, no-alias ingest) | 57/68 | 79% | 63% | 38% | 8/14 | 8/9 | fail | 434 | $0.206 | 5.2 / 8.3 s | 0 | 13/68 | 0 |
+| New (all defaults on, alias ingest) | 61/68 | 84% | 61% | 65% | 11/14 | 7/9 | fail | 311 | $0.119 | 4.0 / 9.3 s | 11 | 11/68 | 14 |
+| Expansion only (alias ingest) | **63/68** | **88%** | **68%** | 41% | **13/14** | 7/9 | fail | 513 | $0.223 | 6.9 / 9.8 s | 0 | 7/68 | 49 |
+| Sufficiency + retry only (alias ingest) | 54/68 | 78% | 55% | 37% | 8/14 | **9/9** | fail | 398 | $0.191 | 5.2 / 8.4 s | 0 | 20/68 | 0 |
+
+Ingest (1,927 nodes, luna): no aliases **$0.240**, with aliases **$0.262** (+9%). The three alias-ingest cells share one ingest. Combined machine-readable results: `benches/results/pr58-recall-eval-2026-12-14.json` (per-cell files: `insurance-20261214T0548*` baseline, `T0555*` new, `T0615*` expansion only, `T0608*` sufficiency only).
+
+What the numbers say (single run per cell, so differences of 1-2 cases are within noise):
+
+- **Query expansion is the quality win.** Paraphrase 8/14 to 13/14 and +6 passes overall, for ~18% more LLM calls and ~1.7 s more p50.
+- **Sufficiency check alone hurts.** It lifts abstain accuracy to 9/9 but over-abstains: 20 queries abstained, and 6 normal cases that passed at baseline now fail (e.g. `ip-03`, `prem-02`, `icp-04`). With expansion off the retry cannot fire (0 retries).
+- **All on** is cheaper and faster than baseline (311 vs 434 calls, p50 4.0 vs 5.2 s) but gives back 2 passes versus expansion only. Over-abstention on `icp-01` (strong BM25 evidence, verifier confidence 0.70) and `para-01`, and a false answer on `abstain-08` (verifier confidence 1.00 on unrelated text) explain most of the gap.
+- **Case #5 still fails in every cell.** Term recall is 33% (needs 50%). The eval term `dangerous` never occurs in the corpus (it says "occupation, sport or pastime"), so the best possible is 2/3 terms.
+- The judge score is unstable between cells (65% all-on vs 41% expansion-only on similar evidence); treat it as indicative only. The judge sees only the first 2,500 characters of concatenated result text.
+- Judge calls are not in the gateway counters (est. under $0.17 for all cells).
+
+Harness fixes made for this run: REASON queries containing an apostrophe were sent unescaped and failed to parse (4 paraphrase cases returned HTTP 400); the judge used `max_tokens: 8`, which luna's reasoning consumed, so every non-abstain case scored empty; per-case trace flags and retry/expansion/abstain counts are now recorded in the JSON report.
+
+Eval label notes: `abstain-08` (workers compensation / WorkCover NSW) is not strictly out of corpus (the PDS and Income Care Plus documents mention workers compensation), and several abstain cases (`abstain-04` Medicare, `abstain-07` travel) share terms with the corpus. Their gold is "no relevant answer", which is defensible but ambiguous.
+
 ## Quick start (non-LLM)
 
 ```bash
