@@ -8,7 +8,7 @@ Optional live LLM quality/cost runs use the Vercel AI Gateway matrix (`scripts/b
 
 Insurance corpus: 4 policy documents → **1,927** summarized nodes. Default eval: **68** REASON cases (`tutorials/data/insurance/eval/insurance_reason_eval.json`: 12 legacy, 14 paraphrase, 9 abstain, 33 domain). Default LLM: **`openai/gpt-6-luna`** via Vercel AI Gateway. Cascade **off**. Local reranker default when enabled: **bge-reranker-v2-m3 INT8**.
 
-**Current main defaults** (after [PR #58](https://github.com/brainfish-ai/ReasonDB/pull/58)): `REASONDB_QUERY_EXPAND=1`, `REASONDB_INGEST_ALIASES=1`, `REASONDB_SUFFICIENCY_CHECK` / `REASONDB_SUFFICIENCY_RETRY` **off** (opt-in).
+**Current main defaults** (after [PR #58](https://github.com/brainfish-ai/ReasonDB/pull/58)): `REASONDB_QUERY_EXPAND=1`, `REASONDB_INGEST_ALIASES=1`, `REASONDB_SUFFICIENCY_CHECK` / `REASONDB_SUFFICIENCY_RETRY` **off** (opt-in). `REASONDB_DECISION_PROVIDER` defaults to **`decisions`** (`typesafe-ai/jev-1.14.0`); a decisions headline cell is **pending re-bench**.
 
 | Config | Pass | Term recall | Gold@5 | Judge | Paraphrase | Abstain | Domain | Legacy | LLM calls | Query cost | p50 / p95 | Ingest |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -147,8 +147,33 @@ Script notes:
 
 - Creates the table via API, ingests `tutorials/data/insurance/*.txt` with `generate_summaries=true` and `markdown_aware`, then runs the eval (`--skip-xref`; `SKIP_XREF=0` adds the cross-reference suite). Fresh server/DB per cell unless ingest cache is reused (`SKIP_INGEST=1`, `INGEST_CACHE_DIR`).
 - Token counts from `/metrics`, priced at Gateway list prices. `SPEND_CAP_USD` is cumulative. When caching an ingest DB, metrics are snapshotted **before** the server restart that resets counters.
-- `CELLS="new:true old:true"` runs a subset; `PRIOR_CELLS` merges earlier cell files into the summary.
+- `CELLS="new:true old:true"` runs a subset (`CELLS=""` with `DECISION_CELLS` runs only decisions cells); `PRIOR_CELLS` merges earlier cell files into the summary.
 - Cascade cells need `WITH_RERANKER=1` (`--features reranker`; OpenSSL headers or `OPENSSL_DIR`). Default local model: **bge-reranker-v2-m3 INT8** (~571 MB; or `REASONDB_RERANK_MODEL=bge-reranker-base` ~279 MB). Budget under ~2 GB RSS for the shared process-wide model.
+
+### Decisions provider cells
+
+`REASONDB_DECISION_PROVIDER` defaults to `decisions` and sends REASON's narrow decisions (traversal branch selection, evidence sufficiency, expand-gate) to a Decisions model on the AI Gateway instead of an LLM prompt. `REASONDB_MODEL` (`GATEWAY_MODEL_NEW`) still does summarisation and answers, so a decisions cell reuses the same ingested DB as the `new:*` cell. A decisions matrix run is **pending re-bench** after Gateway client fixes; publish numbers from the cells below with a live `AI_GATEWAY_API_KEY`.
+
+**Note:** `parallel/parallel-decisions-fast` is web-grounded (it cites external sites) and is **not suitable for private corpora**. Prefer `typesafe-ai/jev-1.14.0` or `openai/gpt-6-luna-decisions` for closed corpora.
+
+```bash
+export AI_GATEWAY_API_KEY=...
+
+# Decisions-only matrix: one cell per decision model (cascade off)
+CELLS="" DECISION_CELLS="typesafe-ai/jev-1.14.0 openai/gpt-6-luna-decisions parallel/parallel-decisions-fast" \
+  ./scripts/bench_llm_gateway.sh
+
+# Baseline LLM cell vs a decisions cell, cold + warm
+CELLS="new:false decisions:typesafe-ai/jev-1.14.0:false" WARM_PASS=1 ./scripts/bench_llm_gateway.sh
+
+# Run the existing old:/new: cells with the decisions provider and a chosen model
+DECISION_PROVIDER=decisions DECISION_MODEL=typesafe-ai/jev-1.14.0 CELLS="new:false" ./scripts/bench_llm_gateway.sh
+```
+
+- Cell format: `decisions:<decision-model>:<cascade>`. `DECISION_CELLS` appends `decisions:<model>:false` cells to `CELLS`. Any other `REASONDB_DECISION_*`, `REASONDB_PATH_CACHE*` or `REASONDB_SPECULATIVE_EXPANSION` variable exported in your shell is inherited by the server (see [Configuration](guides/configuration.mdx)).
+- `WARM_PASS=1` (or `--warm-pass` / `REASONDB_BENCH_WARM_PASS=1` on the harness) runs every query twice on the same server without restarting. The first pass is cold; the second reuses the in-process decision cache (and path cache if `REASONDB_PATH_CACHE=true`). Both passes send `nocache=true`, so the REASON query-result cache never answers; only decision/path caches can warm up. The default (`WARM_PASS=0`) reports cold numbers only.
+- The JSON report and summary add `decision_provider`, `decision_model`, `avg_stage_timings_ms` (mean of the trace `stage_timings`), `decisions` (cache hits/misses, path-cache hits/misses, calls, input tokens, estimated cost, fallbacks to the LLM), and with a warm pass `cold_latency_p50/p95_ms`, `warm_latency_p50/p95_ms`, and `warm_*` cache counters.
+- Decisions cost comes from the server's per-trace `decisions.estimated_cost_usd` and is added to the cell total; the LLM cost is still priced from `/metrics` at Gateway list prices.
 
 ## Historical runs (2026-12-14)
 

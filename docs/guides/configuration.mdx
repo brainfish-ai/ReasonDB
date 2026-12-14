@@ -137,10 +137,33 @@ Environment variables override config file values. This is useful for:
 | `REASONDB_SUFFICIENCY_CLEAR_CONFIDENCE` | Confidence at/above which evidence is treated as clearly sufficient (no extra call) | `0.8` |
 | `REASONDB_SUFFICIENCY_RETRY` | If insufficient and expansion was skipped, force one expanded-query retry (requires check on) | `false` |
 | `REASONDB_INGEST_ALIASES` | Ask the ingest summarizer for alternative phrasings and index them in BM25 | `true` |
+| `REASONDB_DECISION_PROVIDER` | Provider for narrow decision steps (traversal branch selection, evidence sufficiency, expand-gate): `decisions` (Decisions models via the AI Gateway; default) or `llm` (existing LLM prompts). Falls back to the LLM path on errors/refusals or missing Gateway credentials | `decisions` |
+| `REASONDB_DECISION_MODEL` | Gateway model id used when the provider is `decisions` | `typesafe-ai/jev-1.14.0` |
+| `REASONDB_DECISION_CONCURRENCY` | Max concurrent independent decision requests | `8` |
+| `REASONDB_DECISION_TIMEOUT_MS` | Per-request timeout for decision calls | `15000` |
+| `REASONDB_DECISION_TRAVERSAL` | Use Decisions for tree-traversal branch selection (alias: `REASONDB_JEV_TRAVERSAL`) | `true` when provider is `decisions`, else `false` |
+| `REASONDB_DECISION_SUFFICIENCY` | Use Decisions for the evidence-sufficiency step (alias: `REASONDB_JEV_SUFFICIENCY`) | `true` when provider is `decisions`, else `false` |
+| `REASONDB_DECISION_EXPAND_GATE` | Use Decisions as the expand-gate before the BM25 heuristic (alias: `REASONDB_JEV_EXPAND_GATE`) | `true` when provider is `decisions`, else `false` |
+| `REASONDB_DECISION_TRAVERSAL_THRESHOLD` | Minimum predicate probability to descend into a child | `0.35` |
+| `REASONDB_DECISION_TRAVERSAL_TOP_K` | Keep at most this many scored children (`0` = beam width only) | `0` |
+| `REASONDB_DECISION_SUFFICIENCY_THRESHOLD` | Probability at/above which evidence is treated as sufficient | `0.55` |
+| `REASONDB_DECISION_EXPAND_GATE_THRESHOLD` | Probability below which query expansion is triggered (when the expand-gate is on) | `0.45` |
+| `REASONDB_SPECULATIVE_EXPANSION` | Start the LLM expansion rewrite while the expand-gate decision is in flight | `false` |
+| `REASONDB_DECISION_CACHE` | In-process cache of decision answers | `true` |
+| `REASONDB_DECISION_CACHE_SIZE` | Max decision cache entries | `4096` |
+| `REASONDB_DECISION_CACHE_TTL_SECS` | Decision cache entry TTL | `3600` |
+| `REASONDB_DECISION_CACHE_DIR` | Optional directory to persist the decision cache across restarts | unset (memory only) |
+| `REASONDB_PATH_CACHE` | Reasoning-path cache (normalized query to selected node ids) | `false` |
+| `REASONDB_PATH_CACHE_SIZE` | Max path cache entries | `1024` |
+| `REASONDB_PATH_CACHE_TTL_SECS` | Path cache entry TTL | `3600` |
 | `REASONDB_PORT` | Server port | `4444` |
 | `REASONDB_HOST` | Server host | `127.0.0.1` |
 | `REASONDB_PATH` | Database file path | `data/reasondb.redb` |
 | `REASONDB_URL` | Server URL for CLI | `http://localhost:4444` |
+
+<Note>
+**Decisions provider.** `REASONDB_DECISION_PROVIDER` defaults to `decisions` (model `typesafe-ai/jev-1.14.0`) and routes the narrow yes/no decisions in `REASON` (branch selection, evidence sufficiency, expand-gate) to a Decisions model through the same AI Gateway key and base URL as `REASONDB_LLM_PROVIDER=gateway` (`AI_GATEWAY_API_KEY`, falling back to `VERCEL_TEAM_TOKEN` / `REASONDB_LLM_API_KEY`; override the endpoint with `REASONDB_LLM_BASE_URL` or `AI_GATEWAY_BASE_URL`). No separate provider key is needed. Summarisation and answer generation still use `REASONDB_MODEL`. If a decision call fails or credentials are missing, the step falls back to the LLM path and the trace records `fallback_to_llm`. Per-query `stage_timings` (`bm25_ms`, `rerank_ms`, `llm_traversal_ms`, `decisions_ms`, `expansion_ms`, `answer_ms`, `ranking_ms`, `structural_ms`) and `decisions` (`provider`, `model`, `cache_hits`, `cache_misses`, `path_cache_hits`, `path_cache_misses`, `calls`, `input_tokens`, `estimated_cost_usd`, `fallback_to_llm`) are included in query traces (cache/usage figures are **per-request deltas**). The decision and path caches are process-wide and separate from the REASON query-result cache (bypassed with `nocache: true`). **`parallel/parallel-decisions-fast` is web-grounded** (it may cite external sites) and is **not suitable for private corpora**.
+</Note>
 
 <Note>
 `REASONDB_SUFFICIENCY_CHECK` / `REASONDB_SUFFICIENCY_RETRY` are **opt-in** (`false` by default) pending threshold recalibration. On the 68-case insurance eval (PR #58), sufficiency alone scored 54/68 and over-abstained (20 abstentions). Query expansion and ingest aliases remain on by default.

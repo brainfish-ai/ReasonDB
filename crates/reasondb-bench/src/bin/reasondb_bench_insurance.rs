@@ -57,6 +57,138 @@ struct Args {
     /// Max retrieved docs considered for gold recall@k (default 5).
     #[arg(long, default_value_t = 5)]
     gold_k: usize,
+
+    /// After the cold pass, run every REASON query a second time against the same server
+    /// (warm decision/path caches) and report cold_* / warm_* latency and cache hits.
+    /// The query-result cache stays bypassed (`nocache=true`) on both passes.
+    #[arg(long, env = "REASONDB_BENCH_WARM_PASS", default_value_t = false)]
+    warm_pass: bool,
+}
+
+/// Per-stage timing names, in `StageTimings` field order.
+const STAGE_KEYS: [&str; 8] = [
+    "bm25_ms",
+    "rerank_ms",
+    "llm_traversal_ms",
+    "decisions_ms",
+    "expansion_ms",
+    "answer_ms",
+    "ranking_ms",
+    "structural_ms",
+];
+
+/// Aggregated `stage_timings` and `decisions` from query traces for one pass.
+#[derive(Debug, Default)]
+struct TraceTelemetry {
+    stage_traces: u64,
+    stage_sums: [u64; 8],
+    decision_traces: u64,
+    provider: Option<String>,
+    model: Option<String>,
+    cache_hits: u64,
+    cache_misses: u64,
+    path_cache_hits: u64,
+    path_cache_misses: u64,
+    calls: u64,
+    input_tokens: u64,
+    cost_usd: f64,
+    cost_samples: u64,
+    fallbacks: u64,
+}
+
+impl TraceTelemetry {
+    /// Fold one trace into the aggregate and return its per-query `{stage_timings, decisions}` view.
+    fn record(&mut self, trace: &Value) -> Value {
+        let stage = trace.get("stage_timings").filter(|v| v.is_object());
+        if let Some(st) = stage {
+            self.stage_traces += 1;
+            for (i, key) in STAGE_KEYS.iter().enumerate() {
+                self.stage_sums[i] += st.get(*key).and_then(|v| v.as_u64()).unwrap_or(0);
+            }
+        }
+        let dec = trace.get("decisions").filter(|v| v.is_object());
+        if let Some(d) = dec {
+            self.decision_traces += 1;
+            let u = |k: &str| d.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+            self.cache_hits += u("cache_hits");
+            self.cache_misses += u("cache_misses");
+            self.path_cache_hits += u("path_cache_hits");
+            self.path_cache_misses += u("path_cache_misses");
+            self.calls += u("calls");
+            self.input_tokens += u("input_tokens");
+            if let Some(c) = d.get("estimated_cost_usd").and_then(|v| v.as_f64()) {
+                self.cost_usd += c;
+                self.cost_samples += 1;
+            }
+            if d.get("fallback_to_llm").and_then(|v| v.as_bool()) == Some(true) {
+                self.fallbacks += 1;
+            }
+            if let Some(p) = d.get("provider").and_then(|v| v.as_str()) {
+                self.provider.get_or_insert_with(|| p.to_string());
+            }
+            if let Some(m) = d.get("model").and_then(|v| v.as_str()) {
+                self.model.get_or_insert_with(|| m.to_string());
+            }
+        }
+        json!({ "stage_timings": stage, "decisions": dec })
+    }
+
+    fn avg_stage_json(&self) -> Value {
+        if self.stage_traces == 0 {
+            return Value::Null;
+        }
+        let mut m = serde_json::Map::new();
+        for (i, key) in STAGE_KEYS.iter().enumerate() {
+            m.insert(
+                (*key).to_string(),
+                json!(self.stage_sums[i] as f64 / self.stage_traces as f64),
+            );
+        }
+        Value::Object(m)
+    }
+
+    fn decisions_json(&self) -> Value {
+        if self.decision_traces == 0 {
+            return Value::Null;
+        }
+        let lookups = self.cache_hits + self.cache_misses;
+        let path_lookups = self.path_cache_hits + self.path_cache_misses;
+        json!({
+            "provider": self.provider,
+            "model": self.model,
+            "traces": self.decision_traces,
+            "cache_hits": self.cache_hits,
+            "cache_misses": self.cache_misses,
+            "cache_hit_rate": if lookups > 0 { Some(self.cache_hits as f64 / lookups as f64) } else { None },
+            "path_cache_hits": self.path_cache_hits,
+            "path_cache_misses": self.path_cache_misses,
+            "path_cache_hit_rate": if path_lookups > 0 { Some(self.path_cache_hits as f64 / path_lookups as f64) } else { None },
+            "calls": self.calls,
+            "input_tokens": self.input_tokens,
+            "estimated_cost_usd": if self.cost_samples > 0 { Some(self.cost_usd) } else { None },
+            "fallback_to_llm_queries": self.fallbacks,
+        })
+    }
+}
+
+fn fetch_trace(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    table_id: &str,
+    query_body: &Value,
+) -> Option<Value> {
+    let tid = query_body.get("trace_id").and_then(|v| v.as_str())?;
+    let url = format!("{base}/v1/tables/{table_id}/traces/{tid}");
+    let tr = request(client, "GET", &url, None).ok()?;
+    (200..300).contains(&tr.status).then_some(tr.body)
+}
+
+fn reason_rql(table: &str, query: &str) -> String {
+    format!(
+        "SELECT * FROM {} REASON '{}' LIMIT 5",
+        table,
+        query.replace('\\', "\\\\").replace('\'', "\\'")
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -432,14 +564,11 @@ fn main() -> Result<()> {
     let mut tr_suff_checked = 0u64;
     let mut tr_retried = 0u64;
     let mut tr_suff_abstained = 0u64;
+    let mut cold_telemetry = TraceTelemetry::default();
 
     for (i, test) in cases.iter().enumerate() {
         let idx = i + 1;
-        let rql = format!(
-            "SELECT * FROM {} REASON '{}' LIMIT 5",
-            args.table,
-            test.query.replace('\\', "\\\\").replace('\'', "\\'")
-        );
+        let rql = reason_rql(&args.table, &test.query);
         let t0 = Instant::now();
         match request(
             &client,
@@ -532,6 +661,7 @@ fn main() -> Result<()> {
                     if let Ok(tr) = request(&client, "GET", &trace_url, None) {
                         if (200..300).contains(&tr.status) {
                             traces_fetched += 1;
+                            let telemetry = cold_telemetry.record(&tr.body);
                             let ex = tr
                                 .body
                                 .pointer("/expansion/expanded")
@@ -561,6 +691,8 @@ fn main() -> Result<()> {
                                 "llm_calls": tr.body.pointer("/llm_usage/calls").and_then(|v| v.as_u64()),
                                 "expansion_reason": tr.body.pointer("/expansion/reason"),
                                 "sufficiency_reason": tr.body.pointer("/sufficiency/reason"),
+                                "stage_timings": telemetry["stage_timings"],
+                                "decisions": telemetry["decisions"],
                             });
                             if let Some(c) = tr.body.get("rerank_cascade") {
                                 if c.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
@@ -742,6 +874,92 @@ fn main() -> Result<()> {
         }
     }
 
+    if cold_telemetry.stage_traces > 0 {
+        println!("\nSTAGE TIMINGS (avg ms per query, cold pass)");
+        let avg = cold_telemetry.avg_stage_json();
+        for key in STAGE_KEYS {
+            println!(
+                "  {key:<18}: {:.1}",
+                avg.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0)
+            );
+        }
+    }
+    if cold_telemetry.decision_traces > 0 {
+        println!(
+            "\nDECISIONS (cold pass): provider={} model={} calls={} cache_hits={} cache_misses={} path_cache_hits={} fallback_to_llm={}",
+            cold_telemetry.provider.as_deref().unwrap_or("?"),
+            cold_telemetry.model.as_deref().unwrap_or("?"),
+            cold_telemetry.calls,
+            cold_telemetry.cache_hits,
+            cold_telemetry.cache_misses,
+            cold_telemetry.path_cache_hits,
+            cold_telemetry.fallbacks
+        );
+    }
+
+    // Warm pass: same server, same queries, decision/path caches already populated by the cold pass.
+    // The query-result cache is still bypassed (nocache=true).
+    let mut warm_times: Vec<f64> = Vec::new();
+    let mut warm_telemetry = TraceTelemetry::default();
+    let mut warm_result_cache_hits = 0u64;
+    let mut warm_errors = 0u64;
+    if args.warm_pass {
+        println!();
+        println!("{}", "=".repeat(72));
+        println!("WARM PASS (same server, decision/path caches warm, nocache=true)");
+        println!("{}", "=".repeat(72));
+        for (i, test) in cases.iter().enumerate() {
+            let rql = reason_rql(&args.table, &test.query);
+            let t0 = Instant::now();
+            match request(
+                &client,
+                "POST",
+                &format!("{base}/v1/query"),
+                Some(&json!({ "query": rql, "nocache": true })),
+            ) {
+                Ok(resp) if (200..300).contains(&resp.status) => {
+                    let elapsed = t0.elapsed().as_secs_f64();
+                    if resp
+                        .body
+                        .pointer("/stats/index_used")
+                        .and_then(|v| v.as_str())
+                        == Some("cache")
+                    {
+                        warm_result_cache_hits += 1;
+                    }
+                    if let Some(tr) = fetch_trace(&client, &base, &args.table_id, &resp.body) {
+                        warm_telemetry.record(&tr);
+                    }
+                    warm_times.push(elapsed);
+                    let qshort: String = test.query.chars().take(48).collect();
+                    println!("{:<3} {elapsed:>6.1}s  {qshort}", i + 1);
+                }
+                _ => {
+                    warm_errors += 1;
+                    warm_times.push(t0.elapsed().as_secs_f64());
+                }
+            }
+        }
+        println!(
+            "  Cold p50 / p95 : {:.1}s / {:.1}s",
+            median(&all_times),
+            index_p95(&all_times)
+        );
+        println!(
+            "  Warm p50 / p95 : {:.1}s / {:.1}s ({} errors)",
+            median(&warm_times),
+            index_p95(&warm_times),
+            warm_errors
+        );
+        println!(
+            "  Warm decision cache hits / misses: {} / {}  (path cache {} / {})",
+            warm_telemetry.cache_hits,
+            warm_telemetry.cache_misses,
+            warm_telemetry.path_cache_hits,
+            warm_telemetry.path_cache_misses
+        );
+    }
+
     // Cross-reference suite
     println!();
     println!("{}", "=".repeat(72));
@@ -859,7 +1077,7 @@ fn main() -> Result<()> {
     if !args.json_out.is_empty() {
         let path = PathBuf::from(&args.json_out);
         ensure_parent_dir(&path)?;
-        let report = json!({
+        let mut report = json!({
             "base_url": base,
             "table": args.table,
             "table_id": args.table_id,
@@ -902,6 +1120,33 @@ fn main() -> Result<()> {
             "xref_avg_primary": avg_primary,
             "xref_avg_combined": avg_combined,
         });
+        let telemetry_report = json!({
+            "decision_provider": cold_telemetry.provider,
+            "decision_model": cold_telemetry.model,
+            "avg_stage_timings_ms": cold_telemetry.avg_stage_json(),
+            "decisions": cold_telemetry.decisions_json(),
+            "warm_pass": args.warm_pass,
+            "cold_latency_p50_ms": median(&all_times) * 1000.0,
+            "cold_latency_p95_ms": index_p95(&all_times) * 1000.0,
+            "cold_decision_cache_hits": cold_telemetry.cache_hits,
+            "cold_decision_cache_misses": cold_telemetry.cache_misses,
+            "cold_path_cache_hits": cold_telemetry.path_cache_hits,
+            "cold_path_cache_misses": cold_telemetry.path_cache_misses,
+            "warm_latency_p50_ms": if args.warm_pass { Some(median(&warm_times) * 1000.0) } else { None },
+            "warm_latency_p95_ms": if args.warm_pass { Some(index_p95(&warm_times) * 1000.0) } else { None },
+            "warm_avg_latency_s": if args.warm_pass { Some(mean(&warm_times)) } else { None },
+            "warm_decision_cache_hits": if args.warm_pass { Some(warm_telemetry.cache_hits) } else { None },
+            "warm_decision_cache_misses": if args.warm_pass { Some(warm_telemetry.cache_misses) } else { None },
+            "warm_path_cache_hits": if args.warm_pass { Some(warm_telemetry.path_cache_hits) } else { None },
+            "warm_path_cache_misses": if args.warm_pass { Some(warm_telemetry.path_cache_misses) } else { None },
+            "warm_result_cache_hits": if args.warm_pass { Some(warm_result_cache_hits) } else { None },
+            "warm_errors": if args.warm_pass { Some(warm_errors) } else { None },
+            "warm_avg_stage_timings_ms": if args.warm_pass { warm_telemetry.avg_stage_json() } else { Value::Null },
+            "warm_decisions": if args.warm_pass { warm_telemetry.decisions_json() } else { Value::Null },
+        });
+        if let (Some(r), Some(t)) = (report.as_object_mut(), telemetry_report.as_object()) {
+            r.extend(t.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
         std::fs::write(
             &path,
             format!("{}\n", serde_json::to_string_pretty(&report)?),
@@ -942,6 +1187,30 @@ mod tests {
             note: None,
         }];
         assert!((gold_recall_at_k(&docs, &gold, 5) - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn trace_telemetry_aggregates_stage_timings_and_decisions() {
+        let mut t = TraceTelemetry::default();
+        t.record(&json!({
+            "stage_timings": {"bm25_ms": 10, "decisions_ms": 100},
+            "decisions": {"provider": "decisions", "model": "m", "cache_hits": 1, "cache_misses": 3,
+                          "calls": 3, "input_tokens": 50, "estimated_cost_usd": 0.001, "fallback_to_llm": false}
+        }));
+        t.record(&json!({
+            "stage_timings": {"bm25_ms": 30, "decisions_ms": 0},
+            "decisions": {"provider": "decisions", "model": "m", "cache_hits": 3, "cache_misses": 1,
+                          "calls": 1, "input_tokens": 10, "fallback_to_llm": true}
+        }));
+        t.record(&json!({}));
+        let avg = t.avg_stage_json();
+        assert_eq!(avg["bm25_ms"].as_f64(), Some(20.0));
+        assert_eq!(avg["decisions_ms"].as_f64(), Some(50.0));
+        let d = t.decisions_json();
+        assert_eq!(d["cache_hits"], 4);
+        assert_eq!(d["cache_hit_rate"].as_f64(), Some(0.5));
+        assert_eq!(d["fallback_to_llm_queries"], 1);
+        assert!(TraceTelemetry::default().decisions_json().is_null());
     }
 
     #[test]
