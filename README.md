@@ -41,10 +41,6 @@
     <a href="https://reason-db.devdoc.sh/api-reference/introduction">API Reference</a>
 </p>
 
-<p align="center">
-    <sub>&#9888;&#65039; <strong>Alpha Release</strong> &mdash; ReasonDB is under active development. APIs and features may change. We'd love your <a href="https://github.com/reasondb/reasondb/issues">feedback</a>!</sub>
-</p>
-
 <br>
 
 <p align="center">
