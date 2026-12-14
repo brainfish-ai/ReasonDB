@@ -8,7 +8,7 @@ Optional live LLM quality/cost runs use the Vercel AI Gateway matrix (`scripts/b
 
 Insurance corpus: 4 policy documents → **1,927** summarized nodes. Default eval: **68** REASON cases (`tutorials/data/insurance/eval/insurance_reason_eval.json`: 12 legacy, 14 paraphrase, 9 abstain, 33 domain). Default LLM: **`openai/gpt-6-luna`** via Vercel AI Gateway. Cascade **off**. Local reranker default when enabled: **bge-reranker-v2-m3 INT8**.
 
-**Current main defaults** (after [PR #58](https://github.com/brainfish-ai/ReasonDB/pull/58)): `REASONDB_QUERY_EXPAND=1`, `REASONDB_INGEST_ALIASES=1`, `REASONDB_SUFFICIENCY_CHECK` / `REASONDB_SUFFICIENCY_RETRY` **off** (opt-in).
+**Current main defaults** (after [PR #58](https://github.com/brainfish-ai/ReasonDB/pull/58)): `REASONDB_QUERY_EXPAND=1`, `REASONDB_INGEST_ALIASES=1`, `REASONDB_SUFFICIENCY_CHECK` / `REASONDB_SUFFICIENCY_RETRY` **off** (opt-in). `REASONDB_DECISION_PROVIDER` defaults to **`decisions`** (`typesafe-ai/jev-1.14.0`); a decisions headline cell is **pending re-bench**.
 
 | Config | Pass | Term recall | Gold@5 | Judge | Paraphrase | Abstain | Domain | Legacy | LLM calls | Query cost | p50 / p95 | Ingest |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -152,7 +152,9 @@ Script notes:
 
 ### Decisions provider cells
 
-`REASONDB_DECISION_PROVIDER=decisions` sends REASON's narrow decisions (traversal branch selection, evidence sufficiency, expand-gate) to a Decisions model on the AI Gateway instead of an LLM prompt. `REASONDB_MODEL` (`GATEWAY_MODEL_NEW`) still does summarisation and answers, so a decisions cell reuses the same ingested DB as the `new:*` cell. No decisions numbers are published here yet; run the cells below with a live `AI_GATEWAY_API_KEY` to produce them.
+`REASONDB_DECISION_PROVIDER` defaults to `decisions` and sends REASON's narrow decisions (traversal branch selection, evidence sufficiency, expand-gate) to a Decisions model on the AI Gateway instead of an LLM prompt. `REASONDB_MODEL` (`GATEWAY_MODEL_NEW`) still does summarisation and answers, so a decisions cell reuses the same ingested DB as the `new:*` cell. A decisions matrix run is **pending re-bench** after Gateway client fixes; publish numbers from the cells below with a live `AI_GATEWAY_API_KEY`.
+
+**Note:** `parallel/parallel-decisions-fast` is web-grounded (it cites external sites) and is **not suitable for private corpora**. Prefer `typesafe-ai/jev-1.14.0` or `openai/gpt-6-luna-decisions` for closed corpora.
 
 ```bash
 export AI_GATEWAY_API_KEY=...

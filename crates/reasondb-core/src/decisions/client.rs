@@ -144,20 +144,17 @@ impl DecisionsClient {
             )
         })?;
 
-        // Stable prompt prefixes first so provider prompt caching can hit.
-        let developer = DecisionMessage {
-            role: "developer".into(),
-            content: DECISIONS_SYSTEM_PREFIX.to_string(),
-        };
+        // Gateway Decisions only accepts role=user. Fold the stable system
+        // prefix into the user message (prefix first for prompt-cache locality).
         let user = DecisionMessage {
             role: "user".into(),
-            content: input.to_string(),
+            content: format!("{DECISIONS_SYSTEM_PREFIX}\n\n{input}"),
         };
 
         let url = format!("{}/decisions", self.config.base_url.trim_end_matches('/'));
         let body = DecisionsRequest {
             model: self.config.model.clone(),
-            input: DecisionsInput::Messages(vec![developer, user]),
+            input: DecisionsInput::Messages(vec![user]),
             questions,
         };
 
@@ -318,6 +315,56 @@ mod tests {
         );
         assert!(req.contains("/v1/decisions") || req.contains(" /decisions"));
         assert!(req.contains("typesafe-ai/jev-1.14.0"));
+        // Body must not include non-user roles (Gateway rejects developer/system).
+        let body_start = req.find("\r\n\r\n").map(|i| i + 4).unwrap_or(0);
+        let json_body = &req[body_start..];
+        assert!(
+            !json_body.contains("\"role\":\"developer\"")
+                && !json_body.contains("\"role\":\"system\"")
+                && !json_body.contains("\"role\": \"developer\"")
+                && !json_body.contains("\"role\": \"system\""),
+            "request must not include non-user roles, got body:\n{json_body}"
+        );
+        assert!(
+            json_body.contains("\"role\":\"user\"") || json_body.contains("\"role\": \"user\""),
+            "expected a user role message"
+        );
+        assert!(
+            json_body.contains(DECISIONS_SYSTEM_PREFIX),
+            "stable prefix must be folded into the user message"
+        );
+    }
+
+    #[tokio::test]
+    async fn request_has_only_user_roles() {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let body = r#"{"model":"m","answers":[{"type":"predicate","name":"rel","probability":0.5}],"usage":{"input_tokens":1,"output_tokens":0}}"#;
+        let base = spawn_mock_server(captured.clone(), body).await;
+        let client = DecisionsClient::from_config(DecisionConfig {
+            provider: DecisionProviderKind::Decisions,
+            base_url: base,
+            api_key: Some("k".into()),
+            cache_enabled: false,
+            ..DecisionConfig::default()
+        });
+        let _ = client
+            .decide("evidence", vec![DecisionQuestion::predicate("rel", "ok?")])
+            .await
+            .unwrap();
+        let req = String::from_utf8(captured.lock().await.clone()).unwrap();
+        let body_start = req.find("\r\n\r\n").map(|i| i + 4).unwrap_or(0);
+        let json_body = &req[body_start..];
+        // Parse the JSON request and assert every message role is "user".
+        let parsed: serde_json::Value = serde_json::from_str(json_body).unwrap();
+        let messages = parsed["input"].as_array().expect("input messages array");
+        assert!(!messages.is_empty());
+        for msg in messages {
+            assert_eq!(
+                msg["role"].as_str(),
+                Some("user"),
+                "unexpected role in {msg}"
+            );
+        }
     }
 
     #[tokio::test]

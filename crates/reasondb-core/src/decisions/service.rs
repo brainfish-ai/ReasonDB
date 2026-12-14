@@ -1,17 +1,18 @@
 //! High-level Decisions helpers for REASON pipeline steps.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use tracing::{debug, warn};
 
+use super::cache::DecisionCacheStats;
 use super::client::DecisionsClient;
 use super::concurrency::map_with_concurrency;
 use super::config::{DecisionConfig, DecisionProviderKind};
 use super::path_cache::{corpus_version, PathCache};
 use super::types::DecisionQuestion;
 use crate::error::Result;
-use crate::llm::{NodeSummary, TraversalDecision};
+use crate::llm::{LlmUsageAggregate, NodeSummary, TraversalDecision};
 
 /// Stable instruction templates (kept first / constant for prompt caching).
 pub const TRAVERSAL_INSTRUCTION: &str =
@@ -19,6 +20,9 @@ pub const TRAVERSAL_INSTRUCTION: &str =
 pub const SUFFICIENCY_INSTRUCTION: &str =
     "Do these passages contain enough information to answer the query?";
 pub const EXPAND_GATE_INSTRUCTION: &str = "Do the retrieved passages answer the query?";
+
+/// Process-wide shared Decisions service so caches survive across REASON requests.
+static SHARED_DECISIONS: OnceLock<Option<Arc<DecisionsService>>> = OnceLock::new();
 
 /// Shared service used by the REASON executor and search engine.
 #[derive(Clone)]
@@ -97,7 +101,7 @@ impl DecisionsService {
         let mut questions = Vec::with_capacity(candidates.len());
         for (i, c) in candidates.iter().enumerate() {
             // Per-candidate instructions stay after the shared evidence so the
-            // developer prefix + query context remain a stable cacheable prefix.
+            // stable prefix + query context remain a cacheable prefix.
             let instructions = format!(
                 "{TRAVERSAL_INSTRUCTION}\nSection title: {}\nSection summary: {}",
                 c.title, c.summary
@@ -213,9 +217,86 @@ impl DecisionsService {
     }
 }
 
-/// Try to build an optional shared service; `None` means use the LLM path.
+/// Snapshot of shared counters used to compute per-request deltas.
+#[derive(Debug, Clone, Default)]
+pub struct DecisionsBaseline {
+    pub usage: LlmUsageAggregate,
+    pub cache: DecisionCacheStats,
+    pub path_hits: u64,
+    pub path_misses: u64,
+}
+
+impl DecisionsService {
+    /// Capture cumulative counters before a REASON request.
+    pub fn baseline(&self) -> DecisionsBaseline {
+        let (path_hits, path_misses) = self
+            .path_cache()
+            .map(|p| (p.hits(), p.misses()))
+            .unwrap_or((0, 0));
+        DecisionsBaseline {
+            usage: self.client.usage_tracker().snapshot(),
+            cache: self.client.cache_stats(),
+            path_hits,
+            path_misses,
+        }
+    }
+
+    /// Delta of usage / cache counters since `baseline` (safe under concurrency
+    /// only when a single request is in flight; concurrent requests still get
+    /// approximate deltas from the shared trackers).
+    pub fn delta_since(&self, baseline: &DecisionsBaseline) -> DecisionsBaseline {
+        let after = self.baseline();
+        let usage_delta = usage_delta(&baseline.usage, &after.usage);
+        DecisionsBaseline {
+            usage: usage_delta,
+            cache: DecisionCacheStats {
+                hits: after.cache.hits.saturating_sub(baseline.cache.hits),
+                misses: after.cache.misses.saturating_sub(baseline.cache.misses),
+            },
+            path_hits: after.path_hits.saturating_sub(baseline.path_hits),
+            path_misses: after.path_misses.saturating_sub(baseline.path_misses),
+        }
+    }
+}
+
+fn usage_delta(before: &LlmUsageAggregate, after: &LlmUsageAggregate) -> LlmUsageAggregate {
+    let start = before.records.len().min(after.records.len());
+    let records: Vec<_> = after.records[start..].to_vec();
+    let mut agg = LlmUsageAggregate::default();
+    for rec in records {
+        agg.record(rec);
+    }
+    // Prefer record-derived totals; fall back to counter subtraction if records
+    // were truncated somehow.
+    if agg.calls == 0 && after.calls > before.calls {
+        agg.calls = after.calls.saturating_sub(before.calls);
+        agg.input_tokens = after.input_tokens.saturating_sub(before.input_tokens);
+        agg.output_tokens = after.output_tokens.saturating_sub(before.output_tokens);
+        if let (Some(a), Some(b)) = (after.estimated_cost_usd, before.estimated_cost_usd) {
+            agg.estimated_cost_usd = Some((a - b).max(0.0));
+        } else {
+            agg.estimated_cost_usd = after.estimated_cost_usd;
+        }
+    }
+    agg
+}
+
+/// Process-wide shared service; `None` means use the LLM path.
+///
+/// Built once on first call so decision/path caches live across REASON requests.
 pub fn try_service_from_env() -> Option<Arc<DecisionsService>> {
-    DecisionsService::from_env().map(Arc::new)
+    SHARED_DECISIONS
+        .get_or_init(|| DecisionsService::from_env().map(Arc::new))
+        .clone()
+}
+
+/// Invalidate the shared path cache (call on document ingest / update / delete).
+pub fn invalidate_shared_path_cache() {
+    if let Some(Some(svc)) = SHARED_DECISIONS.get() {
+        if let Some(pc) = svc.path_cache() {
+            pc.invalidate();
+        }
+    }
 }
 
 /// Returns true when env asks for Decisions and credentials exist.
@@ -233,5 +314,33 @@ mod tests {
         assert!(TRAVERSAL_INSTRUCTION.contains("likely to contain"));
         assert!(SUFFICIENCY_INSTRUCTION.contains("enough information"));
         assert!(EXPAND_GATE_INSTRUCTION.contains("answer the query"));
+    }
+
+    #[test]
+    fn usage_delta_uses_new_records_only() {
+        let mut before = LlmUsageAggregate::default();
+        before.record(crate::llm::LlmCallRecord {
+            provider: "gateway".into(),
+            model: "m".into(),
+            kind: crate::llm::LlmCallKind::Decision,
+            phase: "query".into(),
+            usage: crate::llm::TokenUsage::new(10, 0),
+            duration_secs: 0.1,
+            estimated_cost_usd: Some(0.01),
+        });
+        let mut after = before.clone();
+        after.record(crate::llm::LlmCallRecord {
+            provider: "gateway".into(),
+            model: "m".into(),
+            kind: crate::llm::LlmCallKind::Decision,
+            phase: "query".into(),
+            usage: crate::llm::TokenUsage::new(5, 0),
+            duration_secs: 0.05,
+            estimated_cost_usd: Some(0.005),
+        });
+        let d = usage_delta(&before, &after);
+        assert_eq!(d.calls, 1);
+        assert_eq!(d.input_tokens, 5);
+        assert!((d.estimated_cost_usd.unwrap() - 0.005).abs() < 1e-9);
     }
 }

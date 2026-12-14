@@ -3,13 +3,14 @@
 //! This module implements the core search algorithm using LLM-guided
 //! tree traversal with beam search.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::Mutex;
 use tracing::{debug, info, instrument, warn};
 
-use crate::decisions::DecisionsService;
+use crate::decisions::{CachedReasoningPath, DecisionsService};
 use crate::error::Result;
 use crate::llm::{BatchVerifyInput, NodeSummary, ReasoningEngine};
 use crate::model::PageNode;
@@ -112,6 +113,10 @@ pub struct TraversalStats {
     pub rerank_escalated: usize,
     /// Highest local rerank score observed
     pub rerank_top_score: f32,
+    /// Wall time spent in LLM `decide_next_step` (not Decisions API).
+    pub traversal_decision_ms: u64,
+    /// Wall time spent in LLM verify (`verify_answer` / `batch_verify_answers`).
+    pub verify_ms: u64,
 }
 
 /// Lock-free counters shared across parallel beam branches.
@@ -130,6 +135,8 @@ struct SharedTraversalStats {
     rerank_escalated: AtomicUsize,
     /// Stored as f32 bits
     rerank_top_score_bits: std::sync::atomic::AtomicU32,
+    traversal_decision_ms: AtomicU64,
+    verify_ms: AtomicU64,
 }
 
 impl SharedTraversalStats {
@@ -142,6 +149,8 @@ impl SharedTraversalStats {
             rerank_candidates: self.rerank_candidates.load(Ordering::Relaxed),
             rerank_escalated: self.rerank_escalated.load(Ordering::Relaxed),
             rerank_top_score: f32::from_bits(self.rerank_top_score_bits.load(Ordering::Relaxed)),
+            traversal_decision_ms: self.traversal_decision_ms.load(Ordering::Relaxed),
+            verify_ms: self.verify_ms.load(Ordering::Relaxed),
         }
     }
 
@@ -387,6 +396,54 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
             });
         }
 
+        // Path-cache lookup: skip tree decide steps when we already know the
+        // selected leaf ids for this (query, doc, version). Inline verify
+        // (do not call verify_bm25_hits — that can recurse back here).
+        if let Some(cached) = self.lookup_path_cache(query, document_id) {
+            if !cached.selected_node_ids.is_empty() {
+                debug!(
+                    document_id,
+                    nodes = cached.selected_node_ids.len(),
+                    "Path cache hit — verifying cached nodes"
+                );
+                let mut nodes: Vec<PageNode> = Vec::with_capacity(cached.selected_node_ids.len());
+                for node_id in &cached.selected_node_ids {
+                    if let Ok(Some(node)) = self.store.get_node(node_id) {
+                        if node.document_id == document_id {
+                            nodes.push(node);
+                        }
+                    }
+                }
+                if !nodes.is_empty() {
+                    let results = Arc::new(Mutex::new(Vec::new()));
+                    let stats = Arc::new(SharedTraversalStats::default());
+                    stats.nodes_visited.store(nodes.len(), Ordering::Relaxed);
+                    self.batch_verify_nodes(
+                        query,
+                        &nodes,
+                        vec![],
+                        vec![],
+                        results.clone(),
+                        stats.clone(),
+                        cancel,
+                    )
+                    .await?;
+                    let mut final_results = results.lock().await.clone();
+                    let final_stats = stats.snapshot();
+                    final_results.sort_by(|a, b| {
+                        b.confidence
+                            .partial_cmp(&a.confidence)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    final_results.truncate(self.config.max_results);
+                    return Ok(SearchResponse {
+                        results: final_results,
+                        stats: final_stats,
+                    });
+                }
+            }
+        }
+
         let root = self.store.get_root_node(document_id)?;
 
         match root {
@@ -416,6 +473,8 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
                 });
                 final_results.truncate(self.config.max_results);
 
+                self.store_path_cache(query, document_id, &final_results);
+
                 Ok(SearchResponse {
                     results: final_results,
                     stats: final_stats,
@@ -426,6 +485,43 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
                 stats: TraversalStats::default(),
             }),
         }
+    }
+
+    fn doc_version_for_cache(&self, document_id: &str) -> Option<(String, String)> {
+        let doc = self.store.get_document(document_id).ok().flatten()?;
+        let ver = doc
+            .version
+            .clone()
+            .unwrap_or_else(|| doc.updated_at.timestamp_millis().to_string());
+        Some((doc.table_id, ver))
+    }
+
+    fn lookup_path_cache(&self, query: &str, document_id: &str) -> Option<CachedReasoningPath> {
+        let pc = self.decisions.as_ref()?.path_cache()?;
+        let (table_id, ver) = self.doc_version_for_cache(document_id)?;
+        pc.get_doc(query, &table_id, document_id, &ver)
+    }
+
+    fn store_path_cache(&self, query: &str, document_id: &str, results: &[SearchResult]) {
+        let Some(pc) = self.decisions.as_ref().and_then(|d| d.path_cache()) else {
+            return;
+        };
+        let Some((table_id, ver)) = self.doc_version_for_cache(document_id) else {
+            return;
+        };
+        if results.is_empty() {
+            return;
+        }
+        pc.insert_doc(
+            query,
+            &table_id,
+            document_id,
+            &ver,
+            CachedReasoningPath {
+                selected_node_ids: results.iter().map(|r| r.node_id.clone()).collect(),
+                document_ids: vec![document_id.to_string()],
+            },
+        );
     }
 
     /// Recursive traversal with beam search
@@ -635,9 +731,16 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
                             "Decisions traversal failed — falling back to LLM decide_next_step"
                         );
                         stats.llm_calls.fetch_add(1, Ordering::Relaxed);
-                        self.reasoner
+                        let t0 = Instant::now();
+                        let decisions = self
+                            .reasoner
                             .decide_next_step(query, &context, &capped_candidates, effective_beam)
-                            .await?
+                            .await?;
+                        stats.traversal_decision_ms.fetch_add(
+                            t0.elapsed().as_millis() as u64,
+                            Ordering::Relaxed,
+                        );
+                        decisions
                             .into_iter()
                             .filter(|d| d.confidence >= self.config.min_confidence)
                             .take(effective_beam)
@@ -646,9 +749,15 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
                 }
             } else {
                 stats.llm_calls.fetch_add(1, Ordering::Relaxed);
-                self.reasoner
+                let t0 = Instant::now();
+                let decisions = self
+                    .reasoner
                     .decide_next_step(query, &context, &capped_candidates, effective_beam)
-                    .await?
+                    .await?;
+                stats
+                    .traversal_decision_ms
+                    .fetch_add(t0.elapsed().as_millis() as u64, Ordering::Relaxed);
+                decisions
                     .into_iter()
                     .filter(|d| d.confidence >= self.config.min_confidence)
                     .take(effective_beam)
@@ -824,7 +933,11 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         // Increment LLM call count
         stats.llm_calls.fetch_add(1, Ordering::Relaxed);
 
+        let t0 = Instant::now();
         let verification = self.reasoner.verify_answer(query, content).await?;
+        stats
+            .verify_ms
+            .fetch_add(t0.elapsed().as_millis() as u64, Ordering::Relaxed);
 
         debug!(
             "Leaf verification for '{}': relevant={}, confidence={}",
@@ -989,7 +1102,11 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         // Single LLM call for the whole batch (sparse-output format).
         stats.llm_calls.fetch_add(1, Ordering::Relaxed);
 
+        let t0 = Instant::now();
         let verifications = self.reasoner.batch_verify_answers(query, &inputs).await?;
+        stats
+            .verify_ms
+            .fetch_add(t0.elapsed().as_millis() as u64, Ordering::Relaxed);
 
         // Align results with the top-N node list.
         let min_conf = self.config.min_confidence;

@@ -49,6 +49,10 @@ struct CascadeStats {
     candidates: usize,
     escalated: usize,
     top_score: f32,
+    /// Summed LLM decide_next_step wall time across docs (ms).
+    traversal_decision_ms: u64,
+    /// Summed LLM verify wall time across docs (ms).
+    verify_ms: u64,
 }
 
 fn reasoner_usage_snapshot<R: ReasoningEngine + ?Sized>(reasoner: &R) -> Option<LlmUsageTrace> {
@@ -159,6 +163,9 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
 
     let retrieval_cfg = ReasonRetrievalConfig::from_env();
     let decisions = try_service_from_env();
+    // Snapshot shared counters so per-request traces report deltas, not
+    // process-lifetime totals (service is process-wide via OnceLock).
+    let decisions_baseline = decisions.as_ref().map(|svc| svc.baseline());
     let mut stage_timings = StageTimings::default();
     let mut decisions_fallback = false;
 
@@ -715,7 +722,6 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     // PHASE 4: Deep LLM reasoning — passes sub-queries so Phase 4 can
     // verify sub-query BM25 hits with the vocabulary-matched query text.
     // ---------------------------------------------------------------
-    let answer_start = std::time::Instant::now();
     let (mut all_matches, mut total_llm_calls, mut docs_processed, beam_doc_traces, cascade_stats) =
         execute_parallel_reasoning_with_trace(
             &engine,
@@ -727,19 +733,14 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
             &progress_tx,
         )
         .await;
-    let phase4_elapsed = answer_start.elapsed().as_millis() as u64;
-    // Phase 4 wall time covers traversal + verify. When Decisions owns
-    // traversal, attribute LLM traversal as 0 and keep answer_ms as the
-    // full phase-4 cost (verify still uses the LLM).
-    if decisions.as_ref().is_some_and(|d| d.config().traversal) {
-        stage_timings.llm_traversal_ms = 0;
-    } else {
-        stage_timings.llm_traversal_ms = phase4_elapsed;
-    }
-    stage_timings.answer_ms = phase4_elapsed;
-    if let Some(svc) = decisions.as_ref() {
-        let snap = svc.client().usage_tracker().snapshot();
-        let decisions_call_ms: u64 = snap
+    // Attribute stage timings from instrumented decide vs verify counters —
+    // not the full phase-4 wall clock (that previously mislabelled answer_ms).
+    stage_timings.llm_traversal_ms = cascade_stats.traversal_decision_ms;
+    stage_timings.answer_ms = cascade_stats.verify_ms;
+    if let (Some(svc), Some(baseline)) = (decisions.as_ref(), decisions_baseline.as_ref()) {
+        let delta = svc.delta_since(baseline);
+        let decisions_call_ms: u64 = delta
+            .usage
             .records
             .iter()
             .filter(|r| r.kind == crate::llm::LlmCallKind::Decision)
@@ -985,9 +986,9 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
     };
 
     let mut llm_usage = reasoner_usage_snapshot(reasoner.as_ref());
-    // Fold Decisions usage into the query token/cost totals.
-    if let Some(svc) = decisions.as_ref() {
-        let dsnap = svc.client().usage_tracker().snapshot();
+    // Fold per-request Decisions usage deltas into the query token/cost totals.
+    if let (Some(svc), Some(baseline)) = (decisions.as_ref(), decisions_baseline.as_ref()) {
+        let dsnap = svc.delta_since(baseline).usage;
         if dsnap.calls > 0 {
             match llm_usage.as_mut() {
                 Some(u) => {
@@ -1010,23 +1011,18 @@ pub async fn execute_reason_query_with_progress<R: ReasoningEngine + Send + Sync
         }
     }
 
-    let decisions_trace = decisions.as_ref().map(|svc| {
-        let cache = svc.client().cache_stats();
-        let dsnap = svc.client().usage_tracker().snapshot();
-        let (path_hits, path_misses) = svc
-            .path_cache()
-            .map(|p| (p.hits(), p.misses()))
-            .unwrap_or((0, 0));
+    let decisions_trace = decisions.as_ref().zip(decisions_baseline.as_ref()).map(|(svc, baseline)| {
+        let delta = svc.delta_since(baseline);
         DecisionsTrace {
             provider: "decisions".into(),
             model: svc.config().model.clone(),
-            cache_hits: cache.hits,
-            cache_misses: cache.misses,
-            path_cache_hits: path_hits,
-            path_cache_misses: path_misses,
-            calls: dsnap.calls,
-            input_tokens: dsnap.input_tokens,
-            estimated_cost_usd: dsnap.estimated_cost_usd,
+            cache_hits: delta.cache.hits,
+            cache_misses: delta.cache.misses,
+            path_cache_hits: delta.path_hits,
+            path_cache_misses: delta.path_misses,
+            calls: delta.usage.calls,
+            input_tokens: delta.usage.input_tokens,
+            estimated_cost_usd: delta.usage.estimated_cost_usd,
             fallback_to_llm: decisions_fallback,
         }
     });
@@ -1568,6 +1564,10 @@ fn merge_search_responses(
         stats.rerank_candidates += resp.stats.rerank_candidates;
         stats.rerank_escalated += resp.stats.rerank_escalated;
         stats.rerank_top_score = stats.rerank_top_score.max(resp.stats.rerank_top_score);
+        stats.traversal_decision_ms = stats
+            .traversal_decision_ms
+            .saturating_add(resp.stats.traversal_decision_ms);
+        stats.verify_ms = stats.verify_ms.saturating_add(resp.stats.verify_ms);
 
         for result in resp.results {
             by_node
@@ -1788,6 +1788,12 @@ async fn execute_parallel_reasoning_with_trace<R: ReasoningEngine + Send + Sync 
                     cascade_stats.escalated += response.stats.rerank_escalated;
                     cascade_stats.top_score =
                         cascade_stats.top_score.max(response.stats.rerank_top_score);
+                    cascade_stats.traversal_decision_ms = cascade_stats
+                        .traversal_decision_ms
+                        .saturating_add(response.stats.traversal_decision_ms);
+                    cascade_stats.verify_ms = cascade_stats
+                        .verify_ms
+                        .saturating_add(response.stats.verify_ms);
 
                     let mut nodes_for_doc: Vec<MatchedNode> = Vec::new();
                     let mut best_confidence: f32 = 0.0;

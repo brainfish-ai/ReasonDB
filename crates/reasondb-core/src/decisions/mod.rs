@@ -19,8 +19,8 @@ pub use concurrency::map_with_concurrency;
 pub use config::{DecisionConfig, DecisionProviderKind, DEFAULT_DECISION_MODEL};
 pub use path_cache::{corpus_version, normalize_query, CachedReasoningPath, PathCache};
 pub use service::{
-    decisions_active, try_service_from_env, DecisionsService, EXPAND_GATE_INSTRUCTION,
-    SUFFICIENCY_INSTRUCTION, TRAVERSAL_INSTRUCTION,
+    decisions_active, invalidate_shared_path_cache, try_service_from_env, DecisionsBaseline,
+    DecisionsService, EXPAND_GATE_INSTRUCTION, SUFFICIENCY_INSTRUCTION, TRAVERSAL_INSTRUCTION,
 };
 pub use types::{
     DecisionAnswer, DecisionChoice, DecisionMessage, DecisionQuestion, DecisionScoreLevel,

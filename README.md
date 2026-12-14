@@ -115,6 +115,8 @@ Insurance REASON quality/cost on the Vercel AI Gateway (4 policy docs → **1,92
 
 Sources: [`pr58-recall-eval-2026-12-14.json`](./benches/results/pr58-recall-eval-2026-12-14.json) (baseline), [`current-defaults-2026-12-14/`](./benches/results/current-defaults-2026-12-14/) (defaults; commit `1482e20` cell A). Single run per cell — 1–2 case differences are noise; judge noise about ±6 points. Legacy case **#5** fails in all configs (expected term `dangerous` is not in the corpus; wording is “occupation, sport or pastime”).
 
+A Decisions-provider run (`REASONDB_DECISION_PROVIDER=decisions`, model `typesafe-ai/jev-1.14.0`) is **pending re-bench** after Gateway client fixes (user-only roles, process-wide service/caches, path-cache wiring, per-request delta stats). Earlier live-bench signal on 68 cases matched the LLM control at 61/68 with judge ~50% vs ~48% and lower p50/p95 / query cost; publish updated numbers after the next matrix run.
+
 ### Reproduce
 
 ```bash
@@ -269,7 +271,7 @@ Built-in defaults (override with `REASONDB_MODEL`):
 | `AI_GATEWAY_API_KEY` | Preferred key for `gateway` (then `VERCEL_TEAM_TOKEN`, then `REASONDB_LLM_API_KEY`) |
 | `REASONDB_MODEL` | Optional model override (Gateway uses provider-prefixed ids, e.g. `openai/gpt-6-luna`) |
 | `REASONDB_CHUNK_STRATEGY` | Ingest chunking; default **`markdown_aware`** (`agentic` is opt-in) |
-| `REASONDB_DECISION_PROVIDER` | `llm` (default) or `decisions`: route traversal / sufficiency / expand-gate decisions to a Decisions model via the AI Gateway (same `AI_GATEWAY_API_KEY`) |
+| `REASONDB_DECISION_PROVIDER` | `decisions` (default) or `llm`: route traversal / sufficiency / expand-gate to a Decisions model via the AI Gateway (same `AI_GATEWAY_API_KEY`); falls back to the LLM path on errors/refusals or missing credentials |
 | `REASONDB_DECISION_MODEL` | Decisions model id (default `typesafe-ai/jev-1.14.0`) |
 | `REASONDB_DECISION_CONCURRENCY` | Max concurrent decision requests (default `8`) |
 | `REASONDB_SPECULATIVE_EXPANSION` | Start expansion while the expand-gate is in flight (default off) |

@@ -73,13 +73,14 @@ pub struct DecisionConfig {
 impl Default for DecisionConfig {
     fn default() -> Self {
         Self {
-            provider: DecisionProviderKind::Llm,
+            // Default to Gateway Decisions (Jev); falls back to LLM on errors.
+            provider: DecisionProviderKind::Decisions,
             model: DEFAULT_DECISION_MODEL.to_string(),
             base_url: GATEWAY_BASE_URL.to_string(),
             api_key: None,
             timeout_ms: 15_000,
             concurrency: 8,
-            // When provider=decisions, enable the three steps by default.
+            // Steps enabled when provider=decisions (the default).
             traversal: true,
             sufficiency: true,
             expand_gate: true,
@@ -100,7 +101,7 @@ impl Default for DecisionConfig {
 }
 
 impl DecisionConfig {
-    /// Load from environment. Defaults keep the LLM path for safety.
+    /// Load from environment. Defaults to `decisions` (Jev) when unset.
     pub fn from_env() -> Self {
         let defaults = Self::default();
         let provider = std::env::var("REASONDB_DECISION_PROVIDER")
@@ -269,13 +270,16 @@ mod tests {
     }
 
     #[test]
-    fn defaults_keep_llm() {
+    fn defaults_use_decisions() {
         let cfg = DecisionConfig::default();
-        assert_eq!(cfg.provider, DecisionProviderKind::Llm);
+        assert_eq!(cfg.provider, DecisionProviderKind::Decisions);
         assert_eq!(cfg.model, DEFAULT_DECISION_MODEL);
         assert_eq!(cfg.concurrency, 8);
         assert!(!cfg.speculative_expansion);
         assert!(cfg.cache_enabled);
         assert!(!cfg.path_cache_enabled);
+        assert!(cfg.traversal);
+        assert!(cfg.sufficiency);
+        assert!(cfg.expand_gate);
     }
 }
