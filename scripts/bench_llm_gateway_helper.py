@@ -106,6 +106,11 @@ def cmd_cell(a):
         "model": model, "cascade": cascade == "true",
         "cases": b.get("cases"), "passed": b.get("passed"),
         "term_recall_avg": b.get("term_recall_avg"),
+        "gold_recall_at_k_avg": b.get("gold_recall_at_k_avg"),
+        "judge_score_avg": b.get("judge_score_avg"),
+        "abstention_accuracy": b.get("abstention_accuracy"),
+        "cache_hits": b.get("cache_hits"),
+        "nocache": b.get("nocache"),
         "p50_ms": b.get("latency_p50_ms"), "p95_ms": b.get("latency_p95_ms"),
         "trace_llm_calls": b.get("llm_calls"), "trace_input_tokens": b.get("input_tokens"),
         "trace_output_tokens": b.get("output_tokens"), "trace_est_cost_usd": b.get("estimated_cost_usd"),
@@ -149,17 +154,29 @@ def cmd_summary(a):
     L = ["# ReasonDB LLM Gateway Benchmark", "", f"Timestamp: {ts}", "",
          f"Provider: Vercel AI Gateway ({BT}https://ai-gateway.vercel.sh/v1{BT})", "",
          f"Cases per cell: {cases_str(cells)} (case_limit={case_limit or 'all'}); spend cap: {cap or 'none'} USD", "",
-         "Accuracy is the harness's term-match pass rate (retrieved text contains >=50% of the expected terms and enough results), not a human-judged correctness score.", "",
+         "Accuracy is the harness's term-match pass rate (retrieved text contains >=50% of the expected terms and enough results), not a human-judged correctness score. Gold recall@k and optional LLM-judge are reported separately. REASON requests use nocache=true.", "",
          "Costs are token counts x Vercel AI Gateway list prices (no cache discount). Query tokens come from the server's own /metrics counters (diffed across the query phase); trace-level numbers are shown for comparison.", "",
          "## Query phase", "",
-         "| Model | Cascade | Pass (term-match) | LLM calls | Input tok | Output tok | Query cost USD | p50 s | p95 s | Escalation rate |",
-         "|---|---|---|---|---|---|---|---|---|---|"]
+         "| Model | Cascade | Pass (term-match) | Term recall | Gold@k | Judge | Abstain | LLM calls | Input tok | Output tok | Query cost USD | p50 s | p95 s | Escalation rate |",
+         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for c in cells:
-        L.append(f"| {c['model']} | {'on' if c['cascade'] else 'off'} | {c['passed']}/{c['cases']} | {c['metrics_query_calls']} | {c['metrics_query_input_tokens']} | {c['metrics_query_output_tokens']} | {c['query_cost_usd_gateway_list']:.4f} | {f((c['p50_ms'] or 0)/1000)} | {f((c['p95_ms'] or 0)/1000)} | {esc_str(c)} |")
+        L.append(
+            f"| {c['model']} | {'on' if c['cascade'] else 'off'} | {c['passed']}/{c['cases']} | "
+            f"{f((c.get('term_recall_avg') or 0) * 100, 0)}% | {f((c.get('gold_recall_at_k_avg') or 0) * 100, 0)}% | "
+            f"{(f((c.get('judge_score_avg') or 0) * 100, 0) + '%') if c.get('judge_score_avg') is not None else 'n/a'} | "
+            f"{(f((c.get('abstention_accuracy') or 0) * 100, 0) + '%') if c.get('abstention_accuracy') is not None else 'n/a'} | "
+            f"{c['metrics_query_calls']} | {c['metrics_query_input_tokens']} | {c['metrics_query_output_tokens']} | "
+            f"{c['query_cost_usd_gateway_list']:.4f} | {f((c['p50_ms'] or 0)/1000)} | {f((c['p95_ms'] or 0)/1000)} | {esc_str(c)} |"
+        )
     L += ["", "## Trace-reported usage (per-query traces, for comparison)", "",
-          "| Model | Cascade | Traces | LLM calls | Input tok | Output tok | Server est. cost USD | Term recall avg |", "|---|---|---|---|---|---|---|---|"]
+          "| Model | Cascade | Traces | LLM calls | Input tok | Output tok | Server est. cost USD | Term recall avg | Cache hits |",
+          "|---|---|---|---|---|---|---|---|---|"]
     for c in cells:
-        L.append(f"| {c['model']} | {'on' if c['cascade'] else 'off'} | {c['traces_fetched']} | {c['trace_llm_calls']} | {c['trace_input_tokens']} | {c['trace_output_tokens']} | {f(c['trace_est_cost_usd'], 4)} | {f((c['term_recall_avg'] or 0) * 100, 0)}% |")
+        L.append(
+            f"| {c['model']} | {'on' if c['cascade'] else 'off'} | {c['traces_fetched']} | {c['trace_llm_calls']} | "
+            f"{c['trace_input_tokens']} | {c['trace_output_tokens']} | {f(c['trace_est_cost_usd'], 4)} | "
+            f"{f((c['term_recall_avg'] or 0) * 100, 0)}% | {c.get('cache_hits', 0)} |"
+        )
     L += ["", "## Ingest phase (generate_summaries=true, markdown_aware)", "",
           "| Model | Cascade | Nodes | Summaries | LLM calls | Input tok | Output tok | Ingest cost USD | Seconds |", "|---|---|---|---|---|---|---|---|---|"]
     for c in cells:

@@ -215,13 +215,15 @@ impl ReasoningEngine for MockReasoner {
                 .any(|word| content_lower.contains(word))
         };
 
+        let confidence = if is_relevant {
+            self.fixed_confidence
+        } else {
+            0.2
+        };
         Ok(VerificationResult {
             is_relevant,
-            confidence: if is_relevant {
-                self.fixed_confidence
-            } else {
-                0.2
-            },
+            confidence,
+            is_sufficient: Some(is_relevant && confidence >= 0.8),
         })
     }
 

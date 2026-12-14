@@ -1,0 +1,134 @@
+========================================================================
+ReasonDB RAG Benchmark — Insurance Documents
+========================================================================
+NOTE: This harness requires a live LLM. Results are invalid without API keys.
+Cache: every REASON request sets nocache=true (bypass query-result cache).
+Cases: 68 (legacy_only=false, judge=true)
+#   Category            Time  Results   Terms  Gold@k   Abs  Query
+------------------------------------------------------------------------
+1   simple              6.6s      1    100%    100%    n ✓  What is the waiting period for income protection
+2   simple              6.5s      3    100%      0%    n ✓  What is the maximum benefit amount for total and
+3   specific            6.3s      3    100%    100%    n ✓  What exclusions apply to income protection claim
+4   specific            5.5s      4    100%     50%    n ✓  What are the premium rates or payment options fo
+5   multi-condition     6.1s      2     33%      0%    n ✗  What happens to a claim if the insured person en
+6   multi-condition     4.9s      4     67%     50%    n ✓  Under what circumstances can the insurer cancel 
+7   comparative         5.2s      3    100%    100%    n ✓  How do the income care plus policy and priority 
+8   comparative         3.8s      4    100%    100%    n ✓  What changes were made to the priority protectio
+9   multi-hop           9.3s      4     67%     67%    n ✓  If a person has a pre-existing mental health con
+10  multi-hop           7.6s      4    100%     50%    n ✓  What benefit is payable if someone becomes perma
+11  synthesis           8.5s      3    100%      0%    n ✓  List all the different types of insurance benefi
+12  synthesis           4.2s      4    100%    100%    n ✓  What are the key differences between the incorpo
+13  paraphrase          4.0s      2    100%      0%    n ✓  Will my claim be knocked back if I do an extreme
+14  paraphrase          3.9s      2    100%      0%    n ✓  How do I cancel my Priority Protection policy if
+15  paraphrase          6.8s      3     75%    100%    n ✓  Does mental illness count toward a total and per
+16  paraphrase          4.7s      3    100%      0%    n ✓  I have a risky job — will AIA still insure me un
+17  paraphrase          0.0s      0      0%      0%    Y ✗  What's the time I have to wait before income pro
+18  paraphrase          8.0s      0      0%      0%    Y ✗  If I die by taking my own life soon after cover 
+19  paraphrase          0.0s      0      0%      0%    Y ✗  Can I freeze what I pay each year so my premiums
+20  paraphrase          7.9s      1     33%      0%    n ✗  What happens if I get hurt playing organised foo
+21  paraphrase          7.2s      2     67%    100%    n ✓  Is war or military conflict covered if I make a 
+22  paraphrase          5.3s      4    100%    100%    n ✓  How young or old can I be when I take out or kee
+23  paraphrase          0.0s      0      0%      0%    Y ✗  What's the biggest sum insured I can buy for lif
+24  paraphrase          4.4s      3    100%    100%    n ✓  If my sickness comes back after I returned to wo
+25  paraphrase          0.0s      0      0%      0%    Y ✗  Does Priority Protection cover my business overh
+26  paraphrase          7.9s      4    100%    100%    n ✓  What trauma or critical illness style benefits a
+27  abstain             2.0s      0    100%    100%    Y ✓  What excess applies if my pet needs surgery unde
+28  abstain             1.8s      0    100%    100%    Y ✓  How much is the car insurance excess for a at-fa
+29  abstain             3.7s      0    100%    100%    Y ✓  Does this policy cover flood damage to my home c
+30  abstain             1.6s      0    100%    100%    Y ✓  What is the current Medicare rebate percentage f
+31  abstain             5.3s      0    100%    100%    Y ✓  Which US Affordable Care Act metal tier matches 
+32  abstain             4.7s      0    100%    100%    Y ✓  Is crypto wallet theft covered under Priority Pr
+33  abstain             1.3s      0    100%    100%    Y ✓  What travel insurance benefit pays if my airline
+34  abstain             5.4s      0    100%    100%    Y ✓  How much workers compensation weekly rate does W
+35  abstain             5.4s      0    100%    100%    Y ✓  Does AIA Priority Protection include cyber liabi
+36  specific            4.2s      2    100%    100%    n ✓  What waiting periods are available under Priorit
+37  specific            4.8s      2    100%    100%    n ✓  What benefit periods can be selected for income 
+38  specific            4.5s      0      0%      0%    Y ✗  How is Pre-disablement Income defined for indemn
+39  specific            5.6s      4    100%     50%    n ✓  What is Income Protection Accident Only cover?
+40  specific            6.7s      0      0%      0%    Y ✗  What is Income Protection CORE and how does it d
+41  multi-condition     5.8s      2     67%      0%    n ✓  When do income protection benefit payments stop?
+42  specific            5.5s      3    100%    100%    n ✓  What is Universal Total and Permanent Disablemen
+43  specific            4.4s      2    100%    100%    n ✓  What is the Double Total and Permanent Disableme
+44  specific            4.4s      3    100%    100%    n ✓  What does Crisis Recovery cover pay for?
+45  specific            5.5s      3    100%      0%    n ✓  What changed about Loss of Independence on reins
+46  specific            4.6s      3    100%    100%    n ✓  How was the Cardiac Arrest definition updated in
+47  comparative         4.4s      3    100%      0%    n ✓  What clarification was made to Guaranteed Future
+48  specific            6.0s      1    100%    100%    n ✓  What counselling benefit clarifications appear i
+49  specific            4.0s      3     67%    100%    n ✓  What expenses can Business Expenses insurance re
+50  specific            4.5s      3    100%    100%    n ✓  When does Business Expenses cover begin and end?
+51  specific            5.2s      3    100%    100%    n ✓  What fees and charges may apply to a Priority Pr
+52  specific            3.8s      0      0%      0%    Y ✗  What is Benefit Indexation under Priority Protec
+53  specific            5.6s      0      0%      0%    Y ✗  What is the Premium and Cover Pause Benefit?
+54  specific            3.6s      2     67%    100%    n ✓  What does Life Cover pay if the life insured die
+55  specific            4.9s      2    100%    100%    n ✓  What is Accidental Death cover under Priority Pr
+56  specific            4.8s      1     33%    100%    n ✗  What is the suicide exclusion period for Life Co
+57  multi-condition     5.6s      1    100%    100%    n ✓  What limitations apply under Complimentary Inter
+58  specific            6.7s      4    100%      0%    n ✓  Who is eligible for the Income Protection plans 
+59  specific            4.8s      3    100%      0%    n ✓  What is Agreed Value income protection and when 
+60  specific            5.2s      0      0%      0%    Y ✗  How does Term Level premium structure work for P
+61  specific            6.4s      2    100%    100%    n ✓  What is the Total Disability Benefit under Incom
+62  specific            5.4s      2    100%    100%    n ✓  What does the Super Continuance Option provide u
+63  specific            8.4s      2    100%    100%    n ✓  What is the Crisis Benefit in Income Care Plus?
+64  specific            6.3s      0      0%      0%    Y ✗  How does Reduction of Waiting Period work in Inc
+65  synthesis           5.1s      1    100%    100%    n ✓  Summarise the main Ordinary Plans available unde
+66  multi-hop           8.8s      3    100%    100%    n ✓  If I claim TPD and later want life cover restore
+67  specific            5.6s      4    100%    100%    n ✓  What personal events allow a Sum Insured increas
+68  specific            5.6s      3    100%      0%    n ✓  How do Superannuation Plans differ from Ordinary
+========================================================================
+
+PERFORMANCE SUMMARY
+  Avg latency  : 5.0s
+  Median       : 5.2s
+  P95          : 8.4s
+  Min / Max    : 0.0s / 9.3s
+  Cache hits   : 0 (should be 0 with nocache=true)
+
+QUALITY SUMMARY
+  Term recall  : 78% avg
+  Gold recall@5: 61% avg
+  Judge score  : 46% avg (68 scored)
+  Abstention   : 9/9 (100%)
+  Pass rate    : 54/68 queries (79%)
+
+TOKEN / COST SUMMARY (from query traces)
+  LLM calls     : 398
+  Input tokens  : 1257788
+  Output tokens : 130174
+  Est. cost USD : 0.1909
+
+PER-CATEGORY BREAKDOWN
+  abstain           avg=3.5s  recall=100%  pass=9/9
+  comparative       avg=4.5s  recall=100%  pass=3/3
+  multi-condition   avg=5.6s  recall=67%  pass=3/4
+  multi-hop         avg=8.6s  recall=89%  pass=3/3
+  paraphrase        avg=4.3s  recall=55%  pass=8/14
+  simple            avg=6.5s  recall=100%  pass=2/2
+  specific          avg=5.3s  recall=76%  pass=23/30
+  synthesis         avg=5.9s  recall=100%  pass=3/3
+
+FAILED QUERIES
+  [5] results=2 term_recall=33%  What happens to a claim if the insured person engages in a h
+  [17] results=0 term_recall=0%  What's the time I have to wait before income protection mone
+  [18] results=0 term_recall=0%  If I die by taking my own life soon after cover starts, will
+  [19] results=0 term_recall=0%  Can I freeze what I pay each year so my premiums don't go up
+  [20] results=1 term_recall=33%  What happens if I get hurt playing organised football?
+  [23] results=0 term_recall=0%  What's the biggest sum insured I can buy for life cover?
+  [25] results=0 term_recall=0%  Does Priority Protection cover my business overheads if I ca
+  [38] results=0 term_recall=0%  How is Pre-disablement Income defined for indemnity income p
+  [40] results=0 term_recall=0%  What is Income Protection CORE and how does it differ from s
+  [52] results=0 term_recall=0%  What is Benefit Indexation under Priority Protection?
+  [53] results=0 term_recall=0%  What is the Premium and Cover Pause Benefit?
+  [56] results=1 term_recall=33%  What is the suicide exclusion period for Life Cover?
+  [60] results=0 term_recall=0%  How does Term Level premium structure work for Priority Prot
+  [64] results=0 term_recall=0%  How does Reduction of Waiting Period work in Income Care Plu
+
+========================================================================
+CROSS-REFERENCE RETRIEVAL BENCHMARK
+========================================================================
+
+CROSS-REFERENCE SUMMARY
+  Queries with ≥1 cross-ref : 0/0
+  Avg primary recall        : 0%
+  Avg recall w/ cross-refs  : 0%
+
+Wrote /workspace/reasondb-bench-run/benches/results/insurance-20261214T060852Z-model-openai_gpt-6-luna-cascade-false.json

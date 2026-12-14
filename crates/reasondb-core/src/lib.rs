@@ -54,6 +54,7 @@ pub mod model;
 pub mod query_decomposer;
 pub mod query_filter;
 pub mod ratelimit;
+pub mod reason_config;
 pub mod rerank;
 pub mod rql;
 pub mod shard;
@@ -90,6 +91,10 @@ pub use model::{
 };
 pub use query_decomposer::{DecomposedQuery, DomainContext, SubQuery};
 pub use ratelimit::{RateLimitConfig, RateLimitResult, RateLimitStore, RateLimitTier, RateLimiter};
+pub use reason_config::{
+    clearly_sufficient, evidence_is_weak, merge_weighted_terms, query_term_coverage,
+    ReasonRetrievalConfig, WeightedTerm, ALIASES_ATTR_KEY,
+};
 pub use rerank::{
     cascade_decide, configured_rerank_threshold, configured_reranker_model, default_reranker,
     shared_reranker, CascadeDecision, CrossEncoder, LexicalReranker, NullReranker, RerankCandidate,

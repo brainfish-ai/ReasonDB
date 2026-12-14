@@ -188,7 +188,7 @@ impl ReasoningEngine for DynamicReasoner {
     async fn summarize_batch_with_refs(
         &self,
         items: &[(String, String, SummarizationContext)],
-    ) -> Result<Vec<(String, String, Vec<String>)>> {
+    ) -> Result<Vec<(String, crate::llm::SummaryWithMeta)>> {
         self.ingestion().summarize_batch_with_refs(items).await
     }
 

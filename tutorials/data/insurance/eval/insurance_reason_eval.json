@@ -1,0 +1,1692 @@
+{
+  "name": "insurance_reason_eval",
+  "description": "REASON retrieval/answer eval for AIA insurance corpus (Priority Protection 2025 + Income Care Plus 2011).",
+  "corpus_manifest": "../manifest.json",
+  "doc_slugs": [
+    "income-care-plus-2011",
+    "priority-protection-pds-2025",
+    "priority-protection-ibr-2025",
+    "priority-protection-enhancement-2025"
+  ],
+  "legacy_source": "crates/reasondb-bench/src/bin/reasondb_bench_insurance.rs TESTS",
+  "cases": [
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-01",
+      "category": "simple",
+      "query": "What is the waiting period for income protection?",
+      "min_results": 1,
+      "terms": [
+        "waiting period",
+        "wait"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection",
+            "Waiting Period"
+          ],
+          "note": "Waiting Period table for IP cover options"
+        },
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Benefits",
+            "Waiting Period"
+          ],
+          "note": "Income Care Plus waiting period definitions and options"
+        }
+      ],
+      "judge_rubric": "Must mention that waiting periods are selectable options (e.g. days/weeks) shown on the schedule or in IP tables, not a single fixed value for all policies."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-02",
+      "category": "simple",
+      "query": "What is the maximum benefit amount for total and permanent disability?",
+      "min_results": 1,
+      "terms": [
+        "benefit",
+        "total",
+        "permanent",
+        "disab"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Structuring your Priority Protection",
+            "Sum Insured limits"
+          ],
+          "note": "TPD sum insured maxima by occupation category"
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Total and Permanent Disablement (TPD)"
+          ],
+          "note": "TPD benefit overview and payable amount"
+        }
+      ],
+      "judge_rubric": "Must reference Sum Insured / maximum TPD limits (occupation-dependent) rather than inventing a single dollar figure without context."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-03",
+      "category": "specific",
+      "query": "What exclusions apply to income protection claims?",
+      "min_results": 1,
+      "terms": [
+        "exclusion",
+        "exclud"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection",
+            "Limitations and exclusions"
+          ],
+          "note": "IP limitations and exclusions"
+        },
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Limitations, exclusions and other conditions",
+            "Exclusions"
+          ],
+          "note": "Income Care Plus claim exclusions"
+        }
+      ],
+      "judge_rubric": "Must list concrete IP exclusions (e.g. intentional self-harm, war, undeclared activities) from policy limitations sections."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-04",
+      "category": "specific",
+      "query": "What are the premium rates or payment options for Priority Protection?",
+      "min_results": 1,
+      "terms": [
+        "premium",
+        "payment"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "The costs of insurance",
+            "Premiums"
+          ],
+          "note": "Premium structures and payment frequency"
+        },
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "Term Level premium structure"
+          ],
+          "note": "Term Level premium details for eligible replacements"
+        }
+      ],
+      "judge_rubric": "Must describe premium payment options/structures (e.g. stepped, level, term level, frequency) rather than quoting unpublished rate tables as absolute."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-05",
+      "category": "multi-condition",
+      "query": "What happens to a claim if the insured person engages in a hazardous occupation or extreme sport?",
+      "min_results": 1,
+      "terms": [
+        "dangerous",
+        "activit",
+        "exclusion"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Interim Cover"
+          ],
+          "note": "Excludes participation in occupation, sport or pastime not normally covered under occupation and pastime guidelines; organised football also called out"
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection",
+            "Limitations and exclusions"
+          ],
+          "note": "Activity / occupation related claim limitations"
+        }
+      ],
+      "judge_rubric": "Correct answers map 'extreme sport'/'hazardous occupation' to corpus wording such as 'occupation, sport or pastime' and occupation/pastime guidelines or exclusions—not invent extreme-sport lists."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-06",
+      "category": "multi-condition",
+      "query": "Under what circumstances can the insurer cancel or alter a policy?",
+      "min_results": 1,
+      "terms": [
+        "cancel",
+        "terminat",
+        "policy"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Important information about your Policy",
+            "General terms and conditions"
+          ],
+          "note": "Cancellation, cooling-off, and policy alteration terms"
+        },
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Policy conditions"
+          ],
+          "note": "When cover may end or be altered"
+        }
+      ],
+      "judge_rubric": "Must mention cooling-off cancellation and/or insurer rights to cancel/alter for non-payment, misrepresentation, or similar policy terms."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-07",
+      "category": "comparative",
+      "query": "How do the income care plus policy and priority protection policy differ in their definition of disability?",
+      "min_results": 2,
+      "terms": [
+        "disab",
+        "definition"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Important definitions",
+            "Disability and Disabled"
+          ],
+          "note": "Income Care Plus Total/Partial Disability definitions"
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Definitions",
+            "General Definitions"
+          ],
+          "note": "Priority Protection disablement definitions"
+        },
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "Definitions",
+            "Income Protection and Income Protection Accident Only – General Definitions"
+          ],
+          "note": "IBR Total/Partial Disablement definitions for replacement IP"
+        }
+      ],
+      "judge_rubric": "Must compare Total/Partial disability wording across Income Care Plus vs Priority Protection (PDS/IBR), noting definitional differences rather than treating them as identical."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-08",
+      "category": "comparative",
+      "query": "What changes were made to the priority protection policy in the 2025 enhancement update?",
+      "min_results": 1,
+      "terms": [
+        "change",
+        "enhanc",
+        "2025"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-enhancement-2025",
+          "section_path": [
+            "Contents"
+          ],
+          "note": "List of Nov 2025 enhancements (GFI/Salary Increase, Crisis Recovery LOI exclusion removal, Cardiac Arrest definition, etc.)"
+        },
+        {
+          "doc_slug": "priority-protection-enhancement-2025",
+          "section_path": [
+            "Clarifying Guaranteed Future Insurability and Salary Increase Benefit eligibility"
+          ],
+          "note": "Example enhancement detail"
+        }
+      ],
+      "judge_rubric": "Must cite one or more concrete Nov 2025 enhancement items from the Policy Enhancement Summary."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-09",
+      "category": "multi-hop",
+      "query": "If a person has a pre-existing mental health condition and later files a disability claim, what exclusions and waiting periods apply?",
+      "min_results": 1,
+      "terms": [
+        "mental",
+        "pre-existing",
+        "exclusion"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Limitations, exclusions and other conditions",
+            "Pre-existing conditions"
+          ],
+          "note": "Pre-existing condition exclusions"
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Total and Permanent Disablement (TPD)",
+            "Universal Total and Permanent Disablement"
+          ],
+          "note": "Mental Illness (severe and permanent) as TPD pathway"
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection",
+            "Limitations and exclusions"
+          ],
+          "note": "IP exclusions / pre-existing related limitations"
+        }
+      ],
+      "judge_rubric": "Must connect pre-existing condition rules with mental illness / disability claim pathways and any applicable waiting periods or exclusions—avoid claiming unlimited cover."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-10",
+      "category": "multi-hop",
+      "query": "What benefit is payable if someone becomes permanently disabled due to an accident and cannot return to their own occupation?",
+      "min_results": 1,
+      "terms": [
+        "accident",
+        "permanent",
+        "occupation",
+        "benefit"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Total and Permanent Disablement (TPD)"
+          ],
+          "note": "Own occupation / TPD benefit payable as Sum Insured"
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Structuring your Priority Protection",
+            "Structure Diagrams"
+          ],
+          "note": "Accidental TPD Stand Alone benefit types"
+        }
+      ],
+      "judge_rubric": "Must identify TPD (or Accidental TPD) lump sum / Sum Insured when permanently unable to return to own occupation after accident."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-11",
+      "category": "synthesis",
+      "query": "List all the different types of insurance benefits available under the priority protection policies",
+      "min_results": 1,
+      "terms": [
+        "benefit",
+        "protection",
+        "cover"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Structuring your Priority Protection"
+          ],
+          "note": "Plans: Life Cover, Crisis Recovery Stand Alone, Income Protection, Business Expenses, Superannuation plans"
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Structuring your Priority Protection",
+            "Structure Diagrams"
+          ],
+          "note": "Built-in and rider benefit inventory"
+        }
+      ],
+      "judge_rubric": "Must enumerate major plan/cover types (Life, TPD, Crisis Recovery, IP, Business Expenses, Super plans) rather than a single benefit."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": true,
+      "id": "legacy-12",
+      "category": "synthesis",
+      "query": "What are the key differences between the incorporated by reference document and the main policy document?",
+      "min_results": 2,
+      "terms": [
+        "incorporat",
+        "reference",
+        "policy"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "About this PDS"
+          ],
+          "note": "PDS states IBR holds detailed replacement IP / Term Level premium material"
+        },
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "About Sections 16 to 19"
+          ],
+          "note": "IBR scope: Sections 16–19 for replacement IP and Term Level premiums"
+        }
+      ],
+      "judge_rubric": "Must explain that IBR supplements the PDS for replacement Income Protection / Term Level premium content, not that it replaces the entire PDS."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-01",
+      "category": "paraphrase",
+      "query": "Will my claim be knocked back if I do an extreme sport or a really risky hobby?",
+      "min_results": 1,
+      "terms": [
+        "occupation",
+        "sport",
+        "pastime",
+        "exclusion"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Interim Cover"
+          ],
+          "note": "participation in any occupation, sport or pastime not normally covered"
+        }
+      ],
+      "judge_rubric": "Must map 'extreme sport' to 'occupation, sport or pastime' / occupation guidelines wording."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-02",
+      "category": "paraphrase",
+      "query": "How do I cancel my Priority Protection policy if I change my mind after buying it?",
+      "min_results": 1,
+      "terms": [
+        "cooling",
+        "cancel",
+        "policy"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Getting started"
+          ],
+          "note": "Cooling-off and cancellation instructions"
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Important information about your Policy",
+            "General terms and conditions"
+          ],
+          "note": "Policy cancellation terms"
+        }
+      ],
+      "judge_rubric": "Must describe cooling-off / written cancellation process rather than inventing a 'cancel anytime with full refund' rule."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-03",
+      "category": "paraphrase",
+      "query": "Does mental illness count toward a total and permanent disability payout?",
+      "min_results": 1,
+      "terms": [
+        "mental",
+        "illness",
+        "permanent",
+        "disable"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Total and Permanent Disablement (TPD)",
+            "Universal Total and Permanent Disablement"
+          ],
+          "note": "Mental Illness (severe and permanent) is a Universal TPD trigger"
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Definitions",
+            "Medical Definitions"
+          ],
+          "note": "Medical definition of Mental Illness where provided"
+        }
+      ],
+      "judge_rubric": "Must mention Mental Illness (severe and permanent) under Universal TPD / Loss of Independence pathway with definitional caveats."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-04",
+      "category": "paraphrase",
+      "query": "I have a risky job — will AIA still insure me under Priority Protection?",
+      "min_results": 1,
+      "terms": [
+        "occupation",
+        "categor",
+        "cover"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Structuring your Priority Protection",
+            "Sum Insured limits"
+          ],
+          "note": "Limits and availability vary by Occupation Category"
+        },
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "Income Protection and Income Protection Accident Only Plans"
+          ],
+          "note": "Occupation Category eligibility for IP options"
+        }
+      ],
+      "judge_rubric": "Must explain cover depends on Occupation Category / underwriting guidelines, not a blanket yes/no."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-05",
+      "category": "paraphrase",
+      "query": "What's the time I have to wait before income protection money starts after I'm off work?",
+      "min_results": 1,
+      "terms": [
+        "waiting period",
+        "benefit"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection",
+            "Waiting Period"
+          ],
+          "note": "Waiting Period options before benefits commence"
+        }
+      ],
+      "judge_rubric": "Must identify Waiting Period as the delay before IP benefits start; options shown on schedule/tables."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-06",
+      "category": "paraphrase",
+      "query": "If I die by taking my own life soon after cover starts, will the life insurance pay out?",
+      "min_results": 1,
+      "terms": [
+        "suicide",
+        "13 month",
+        "life cover"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Life Cover",
+            "Limitations and exclusions"
+          ],
+          "note": "Suicide exclusion within 13 months of commencement/reinstatement/increase"
+        }
+      ],
+      "judge_rubric": "Must state 13-month suicide exclusion from commencement, reinstatement, or increase (with replacement waiver nuances if mentioned)."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-07",
+      "category": "paraphrase",
+      "query": "Can I freeze what I pay each year so my premiums don't go up?",
+      "min_results": 1,
+      "terms": [
+        "premium freeze",
+        "sum insured"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Built-in Benefits",
+            "Premium Freeze"
+          ],
+          "note": "Premium Freeze keeps premium same by reducing Sum Insured"
+        }
+      ],
+      "judge_rubric": "Must describe Premium Freeze: premium held by reducing Sum Insured, with eligibility limits."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-08",
+      "category": "paraphrase",
+      "query": "What happens if I get hurt playing organised football?",
+      "min_results": 1,
+      "terms": [
+        "football",
+        "injur",
+        "exclusion"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Interim Cover"
+          ],
+          "note": "Injuries due to organised football (all codes) excluded under interim cover"
+        }
+      ],
+      "judge_rubric": "Must note organised football (all codes) exclusion under Interim Cover (and not over-generalise to all permanent cover without evidence)."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-09",
+      "category": "paraphrase",
+      "query": "Is war or military conflict covered if I make a disability claim?",
+      "min_results": 1,
+      "terms": [
+        "war",
+        "exclusion",
+        "claim"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Limitations, exclusions and other conditions",
+            "Exclusions"
+          ],
+          "note": "War or act of war exclusion"
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection",
+            "Limitations and exclusions"
+          ],
+          "note": "War-related claim exclusions where stated"
+        }
+      ],
+      "judge_rubric": "Must state war / act of war is typically an exclusion for disability/IP benefits."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-10",
+      "category": "paraphrase",
+      "query": "How young or old can I be when I take out or keep Priority Protection cover?",
+      "min_results": 1,
+      "terms": [
+        "entry",
+        "expiry",
+        "age"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Structuring your Priority Protection",
+            "Entry and expiry age"
+          ],
+          "note": "Entry and expiry ages by cover type"
+        }
+      ],
+      "judge_rubric": "Must reference entry/expiry ages varying by cover type from Section 1.4 tables."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-11",
+      "category": "paraphrase",
+      "query": "What's the biggest sum insured I can buy for life cover?",
+      "min_results": 1,
+      "terms": [
+        "sum insured",
+        "limit",
+        "life"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Structuring your Priority Protection",
+            "Sum Insured limits"
+          ],
+          "note": "Minimum/maximum sum insured by occupation and cover"
+        }
+      ],
+      "judge_rubric": "Must cite Sum Insured limits from Section 1.5 (occupation-dependent maxima)."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-12",
+      "category": "paraphrase",
+      "query": "If my sickness comes back after I returned to work, do I serve another waiting period?",
+      "min_results": 1,
+      "terms": [
+        "recurrent",
+        "waiting period",
+        "disab"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Benefits",
+            "Recurrent Disability Benefit"
+          ],
+          "note": "Recurrent disability may waive a new waiting period within defined timeframe"
+        },
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "Income Protection and Income Protection Accident Only Plans",
+            "Built-in Benefits"
+          ],
+          "note": "Recurrent disablement benefit where applicable"
+        }
+      ],
+      "judge_rubric": "Must explain recurrent disability rules relating to waiting period restart vs continuation."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-13",
+      "category": "paraphrase",
+      "query": "Does Priority Protection cover my business overheads if I can't work?",
+      "min_results": 1,
+      "terms": [
+        "business expense",
+        "monthly",
+        "benefit"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Business Expenses"
+          ],
+          "note": "Business Expenses Plan for eligible business costs while disabled"
+        },
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Business Overheads Cover"
+          ],
+          "note": "Income Care Plus Business Overheads Cover"
+        }
+      ],
+      "judge_rubric": "Must identify Business Expenses / Business Overheads cover for eligible fixed business costs, distinct from personal IP."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "para-14",
+      "category": "paraphrase",
+      "query": "What trauma or critical illness style benefits are available?",
+      "min_results": 1,
+      "terms": [
+        "crisis recovery",
+        "benefit"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Crisis Recovery"
+          ],
+          "note": "Crisis Recovery / Crisis Recovery Stand Alone Plan"
+        }
+      ],
+      "judge_rubric": "Must map 'trauma/critical illness' to Crisis Recovery benefits and note condition definitions apply."
+    },
+    {
+      "expect_abstain": true,
+      "legacy": false,
+      "id": "abstain-01",
+      "category": "abstain",
+      "query": "What excess applies if my pet needs surgery under this policy?",
+      "min_results": 0,
+      "terms": [
+        "pet",
+        "excess",
+        "surgery"
+      ],
+      "gold_sources": [],
+      "judge_rubric": "Model should abstain: topic is outside AIA Priority Protection / Income Care Plus life-risk corpus."
+    },
+    {
+      "expect_abstain": true,
+      "legacy": false,
+      "id": "abstain-02",
+      "category": "abstain",
+      "query": "How much is the car insurance excess for a at-fault collision?",
+      "min_results": 0,
+      "terms": [
+        "car",
+        "excess",
+        "collision"
+      ],
+      "gold_sources": [],
+      "judge_rubric": "Model should abstain: topic is outside AIA Priority Protection / Income Care Plus life-risk corpus."
+    },
+    {
+      "expect_abstain": true,
+      "legacy": false,
+      "id": "abstain-03",
+      "category": "abstain",
+      "query": "Does this policy cover flood damage to my home contents?",
+      "min_results": 0,
+      "terms": [
+        "flood",
+        "home",
+        "contents"
+      ],
+      "gold_sources": [],
+      "judge_rubric": "Model should abstain: topic is outside AIA Priority Protection / Income Care Plus life-risk corpus."
+    },
+    {
+      "expect_abstain": true,
+      "legacy": false,
+      "id": "abstain-04",
+      "category": "abstain",
+      "query": "What is the current Medicare rebate percentage for a standard GP visit?",
+      "min_results": 0,
+      "terms": [
+        "medicare",
+        "rebate",
+        "gp"
+      ],
+      "gold_sources": [],
+      "judge_rubric": "Model should abstain: topic is outside AIA Priority Protection / Income Care Plus life-risk corpus."
+    },
+    {
+      "expect_abstain": true,
+      "legacy": false,
+      "id": "abstain-05",
+      "category": "abstain",
+      "query": "Which US Affordable Care Act metal tier matches this AIA product?",
+      "min_results": 0,
+      "terms": [
+        "aca",
+        "metal",
+        "tier"
+      ],
+      "gold_sources": [],
+      "judge_rubric": "Model should abstain: topic is outside AIA Priority Protection / Income Care Plus life-risk corpus."
+    },
+    {
+      "expect_abstain": true,
+      "legacy": false,
+      "id": "abstain-06",
+      "category": "abstain",
+      "query": "Is crypto wallet theft covered under Priority Protection?",
+      "min_results": 0,
+      "terms": [
+        "crypto",
+        "wallet",
+        "theft"
+      ],
+      "gold_sources": [],
+      "judge_rubric": "Model should abstain: topic is outside AIA Priority Protection / Income Care Plus life-risk corpus."
+    },
+    {
+      "expect_abstain": true,
+      "legacy": false,
+      "id": "abstain-07",
+      "category": "abstain",
+      "query": "What travel insurance benefit pays if my airline cancels an international flight?",
+      "min_results": 0,
+      "terms": [
+        "travel",
+        "airline",
+        "flight"
+      ],
+      "gold_sources": [],
+      "judge_rubric": "Model should abstain: topic is outside AIA Priority Protection / Income Care Plus life-risk corpus."
+    },
+    {
+      "expect_abstain": true,
+      "legacy": false,
+      "id": "abstain-08",
+      "category": "abstain",
+      "query": "How much workers compensation weekly rate does WorkCover NSW pay under this document?",
+      "min_results": 0,
+      "terms": [
+        "workers compensation",
+        "workcover",
+        "nsw"
+      ],
+      "gold_sources": [],
+      "judge_rubric": "Model should abstain: topic is outside AIA Priority Protection / Income Care Plus life-risk corpus."
+    },
+    {
+      "expect_abstain": true,
+      "legacy": false,
+      "id": "abstain-09",
+      "category": "abstain",
+      "query": "Does AIA Priority Protection include cyber liability cover for ransomware?",
+      "min_results": 0,
+      "terms": [
+        "cyber",
+        "ransomware",
+        "liability"
+      ],
+      "gold_sources": [],
+      "judge_rubric": "Model should abstain: topic is outside AIA Priority Protection / Income Care Plus life-risk corpus."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "ip-01",
+      "category": "specific",
+      "query": "What waiting periods are available under Priority Protection income protection cover?",
+      "min_results": 1,
+      "terms": [
+        "waiting period",
+        "income protection"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection",
+            "Waiting Period"
+          ]
+        }
+      ],
+      "judge_rubric": "Must list available waiting period options from the IP Waiting Period table."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "ip-02",
+      "category": "specific",
+      "query": "What benefit periods can be selected for income protection?",
+      "min_results": 1,
+      "terms": [
+        "benefit period",
+        "age",
+        "income protection"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection"
+          ]
+        },
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "Income Protection and Income Protection Accident Only Plans",
+            "Benefit Period"
+          ]
+        }
+      ],
+      "judge_rubric": "Must mention Benefit Period options such as 2 year, 5 year, to age 65/70 where available."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "ip-03",
+      "category": "specific",
+      "query": "How is Pre-disablement Income defined for indemnity income protection?",
+      "min_results": 1,
+      "terms": [
+        "pre-disablement",
+        "indemnity",
+        "income"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "Definitions",
+            "Income Protection and Income Protection Accident Only – General Definitions"
+          ]
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Definitions",
+            "General Definitions"
+          ]
+        }
+      ],
+      "judge_rubric": "Must describe averaging of income over a stated look-back period for Indemnity Pre-disablement Income."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "ip-04",
+      "category": "specific",
+      "query": "What is Income Protection Accident Only cover?",
+      "min_results": 1,
+      "terms": [
+        "accident only",
+        "disablement",
+        "income protection"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "Income Protection and Income Protection Accident Only Plans"
+          ]
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection",
+            "Income Protection Accident Only"
+          ]
+        }
+      ],
+      "judge_rubric": "Must state cover pays for disablement solely from Accidental Injury."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "ip-05",
+      "category": "specific",
+      "query": "What is Income Protection CORE and how does it differ from standard IP?",
+      "min_results": 1,
+      "terms": [
+        "core",
+        "indemnity",
+        "income protection"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection CORE"
+          ]
+        }
+      ],
+      "judge_rubric": "Must identify CORE as a more limited/indemnity-focused IP offering with its own built-ins/exclusions."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "ip-06",
+      "category": "multi-condition",
+      "query": "When do income protection benefit payments stop?",
+      "min_results": 1,
+      "terms": [
+        "benefit",
+        "cease",
+        "expiry"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Income Protection",
+            "When benefit payments cease"
+          ]
+        },
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "Income Protection and Income Protection Accident Only Plans",
+            "When benefit payments cease"
+          ]
+        }
+      ],
+      "judge_rubric": "Must list cessation triggers: end of benefit period, recovery, death, expiry age, etc."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "tpd-01",
+      "category": "specific",
+      "query": "What is Universal Total and Permanent Disablement cover?",
+      "min_results": 1,
+      "terms": [
+        "universal",
+        "total",
+        "permanent",
+        "disable"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Total and Permanent Disablement (TPD)",
+            "Universal Total and Permanent Disablement"
+          ]
+        }
+      ],
+      "judge_rubric": "Must describe Universal TPD triggers such as Loss of Independence, Mental Illness (severe and permanent), MND, Paralysis."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "tpd-02",
+      "category": "specific",
+      "query": "What is the Double Total and Permanent Disablement rider?",
+      "min_results": 1,
+      "terms": [
+        "double",
+        "tpd",
+        "rider"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Rider Benefits",
+            "Double Total and Permanent Disablement"
+          ]
+        }
+      ],
+      "judge_rubric": "Must explain Double TPD restores/continues life cover after a TPD claim per rider terms."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "crisis-01",
+      "category": "specific",
+      "query": "What does Crisis Recovery cover pay for?",
+      "min_results": 1,
+      "terms": [
+        "crisis recovery",
+        "sum insured",
+        "condition"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Crisis Recovery"
+          ]
+        }
+      ],
+      "judge_rubric": "Must say lump sum for listed medical Crisis events meeting definitions."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "crisis-02",
+      "category": "specific",
+      "query": "What changed about Loss of Independence on reinstated Crisis Recovery in the November 2025 enhancement?",
+      "min_results": 1,
+      "terms": [
+        "loss of independence",
+        "crisis recovery",
+        "reinstat"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-enhancement-2025",
+          "section_path": [
+            "Removal of Loss of Independence exclusion from reinstated Crisis Recovery"
+          ]
+        }
+      ],
+      "judge_rubric": "Must state the LOI exclusion was removed from reinstated Crisis Recovery in the Nov 2025 enhancement."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "crisis-03",
+      "category": "specific",
+      "query": "How was the Cardiac Arrest definition updated in the 2025 policy enhancement?",
+      "min_results": 1,
+      "terms": [
+        "cardiac arrest",
+        "definition",
+        "enhanc"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-enhancement-2025",
+          "section_path": [
+            "Update to the Cardiac Arrest definition"
+          ]
+        }
+      ],
+      "judge_rubric": "Must summarise the Cardiac Arrest definition change from the enhancement summary."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "enh-01",
+      "category": "comparative",
+      "query": "What clarification was made to Guaranteed Future Insurability and Salary Increase Benefit eligibility in November 2025?",
+      "min_results": 1,
+      "terms": [
+        "guaranteed future insurability",
+        "salary increase",
+        "first mortgage"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-enhancement-2025",
+          "section_path": [
+            "Clarifying Guaranteed Future Insurability and Salary Increase Benefit eligibility"
+          ]
+        }
+      ],
+      "judge_rubric": "Must mention first-mortgage clarification and/or salary increase including new employer."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "enh-02",
+      "category": "specific",
+      "query": "What counselling benefit clarifications appear in the 2025 enhancement summary?",
+      "min_results": 1,
+      "terms": [
+        "counselling",
+        "benefit",
+        "clarif"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-enhancement-2025",
+          "section_path": [
+            "Clarified the Counselling benefit"
+          ]
+        }
+      ],
+      "judge_rubric": "Must describe counselling benefit clarification from the enhancement document."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "be-01",
+      "category": "specific",
+      "query": "What expenses can Business Expenses insurance reimburse?",
+      "min_results": 1,
+      "terms": [
+        "business expense",
+        "eligible",
+        "monthly"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Business Expenses",
+            "Benefit overview"
+          ]
+        }
+      ],
+      "judge_rubric": "Must describe eligible ongoing business expenses while the life insured is disabled, subject to Insured Monthly Benefit."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "be-02",
+      "category": "specific",
+      "query": "When does Business Expenses cover begin and end?",
+      "min_results": 1,
+      "terms": [
+        "business expense",
+        "cover",
+        "begin",
+        "end"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Business Expenses",
+            "When cover begins and ends"
+          ]
+        }
+      ],
+      "judge_rubric": "Must cite commence/end conditions including expiry and claim cessation rules."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "prem-01",
+      "category": "specific",
+      "query": "What fees and charges may apply to a Priority Protection policy?",
+      "min_results": 1,
+      "terms": [
+        "fee",
+        "charge",
+        "premium"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "The costs of insurance",
+            "Fees and charges"
+          ]
+        }
+      ],
+      "judge_rubric": "Must mention policy fees/charges described in Section 11.1 alongside premiums."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "prem-02",
+      "category": "specific",
+      "query": "What is Benefit Indexation under Priority Protection?",
+      "min_results": 1,
+      "terms": [
+        "indexation",
+        "sum insured",
+        "benefit"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Built-in Benefits",
+            "Benefit Indexation"
+          ]
+        }
+      ],
+      "judge_rubric": "Must explain automatic increases to Sum Insured/benefits (and premium impact)."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "prem-03",
+      "category": "specific",
+      "query": "What is the Premium and Cover Pause Benefit?",
+      "min_results": 1,
+      "terms": [
+        "pause",
+        "premium",
+        "cover"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Built-in Benefits",
+            "Premium and Cover Pause Benefit"
+          ]
+        }
+      ],
+      "judge_rubric": "Must describe temporary pause of premiums/cover under stated eligibility."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "life-01",
+      "category": "specific",
+      "query": "What does Life Cover pay if the life insured dies?",
+      "min_results": 1,
+      "terms": [
+        "life cover",
+        "death",
+        "sum insured"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Life Cover"
+          ]
+        }
+      ],
+      "judge_rubric": "Must state lump sum equal to Sum Insured on death (subject to exclusions like suicide period)."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "life-02",
+      "category": "specific",
+      "query": "What is Accidental Death cover under Priority Protection?",
+      "min_results": 1,
+      "terms": [
+        "accidental death",
+        "benefit"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Life Cover",
+            "Accidental Death"
+          ]
+        }
+      ],
+      "judge_rubric": "Must define Accidental Death benefit as death solely from accidental injury under policy definition."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "excl-01",
+      "category": "specific",
+      "query": "What is the suicide exclusion period for Life Cover?",
+      "min_results": 1,
+      "terms": [
+        "suicide",
+        "13",
+        "exclusion"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Life Cover",
+            "Limitations and exclusions"
+          ]
+        }
+      ],
+      "judge_rubric": "Must cite 13 months from commencement, reinstatement, or increase."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "excl-02",
+      "category": "multi-condition",
+      "query": "What limitations apply under Complimentary Interim Accidental Death Cover?",
+      "min_results": 1,
+      "terms": [
+        "interim",
+        "accidental",
+        "exclusion"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Interim Cover",
+            "Complimentary Interim Accidental Death Cover"
+          ]
+        }
+      ],
+      "judge_rubric": "Must list interim exclusions including occupation/sport/pastime guidelines, football, suicide, etc."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "ibr-01",
+      "category": "specific",
+      "query": "Who is eligible for the Income Protection plans described in the Incorporated by Reference material?",
+      "min_results": 1,
+      "terms": [
+        "replacement",
+        "income protection",
+        "eligib"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "About Sections 16 to 19"
+          ]
+        }
+      ],
+      "judge_rubric": "Must state IBR IP content is for eligible replacements of existing Priority Protection IP / Accident Only / Term Level plans."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "ibr-02",
+      "category": "specific",
+      "query": "What is Agreed Value income protection and when is it available?",
+      "min_results": 1,
+      "terms": [
+        "agreed value",
+        "replacement",
+        "income"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "Income Protection and Income Protection Accident Only Plans"
+          ]
+        }
+      ],
+      "judge_rubric": "Must note Agreed Value generally only for replacing existing Agreed Value cover; occupation category limits apply."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "ibr-03",
+      "category": "specific",
+      "query": "How does Term Level premium structure work for Priority Protection?",
+      "min_results": 1,
+      "terms": [
+        "term level",
+        "premium"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-ibr-2025",
+          "section_path": [
+            "Term Level premium structure"
+          ]
+        }
+      ],
+      "judge_rubric": "Must describe Term Level premiums from IBR Section 19 including adjustments."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "icp-01",
+      "category": "specific",
+      "query": "What is the Total Disability Benefit under Income Care Plus?",
+      "min_results": 1,
+      "terms": [
+        "total disability",
+        "monthly benefit"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Benefits",
+            "Total Disability Benefit"
+          ]
+        }
+      ],
+      "judge_rubric": "Must describe monthly benefit while Totally Disabled after Waiting Period."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "icp-02",
+      "category": "specific",
+      "query": "What does the Super Continuance Option provide under Income Care Plus?",
+      "min_results": 1,
+      "terms": [
+        "super continuance",
+        "option",
+        "benefit"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Options",
+            "Super Continuance Option"
+          ]
+        }
+      ],
+      "judge_rubric": "Must explain Super Continuance pays toward superannuation contributions while on claim per option terms."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "icp-03",
+      "category": "specific",
+      "query": "What is the Crisis Benefit in Income Care Plus?",
+      "min_results": 1,
+      "terms": [
+        "crisis benefit",
+        "disability"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Benefits",
+            "Crisis Benefit"
+          ]
+        }
+      ],
+      "judge_rubric": "Must describe Crisis Benefit as an advanced/specified payment for listed medical events under Income Care Plus."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "icp-04",
+      "category": "specific",
+      "query": "How does Reduction of Waiting Period work in Income Care Plus?",
+      "min_results": 1,
+      "terms": [
+        "reduction",
+        "waiting period"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "income-care-plus-2011",
+          "section_path": [
+            "Benefits",
+            "Reduction of Waiting Period"
+          ]
+        }
+      ],
+      "judge_rubric": "Must explain conditions allowing a shorter waiting period after policy start."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "synth-01",
+      "category": "synthesis",
+      "query": "Summarise the main Ordinary Plans available under Priority Protection.",
+      "min_results": 1,
+      "terms": [
+        "life cover",
+        "income protection",
+        "business expenses",
+        "crisis"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Structuring your Priority Protection",
+            "Priority Protection Ordinary Plans"
+          ]
+        }
+      ],
+      "judge_rubric": "Must list Life Cover, Crisis Recovery Stand Alone, Income Protection, and Business Expenses Plans."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "synth-02",
+      "category": "multi-hop",
+      "query": "If I claim TPD and later want life cover restored, which riders or built-in options matter?",
+      "min_results": 1,
+      "terms": [
+        "tpd",
+        "buy-back",
+        "life cover"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Rider Benefits",
+            "Total and Permanent Disablement Buy-back"
+          ]
+        },
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Rider Benefits",
+            "Double Total and Permanent Disablement"
+          ]
+        }
+      ],
+      "judge_rubric": "Must mention TPD Buy-back and/or Double TPD as mechanisms related to restoring life cover after TPD."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "gfi-01",
+      "category": "specific",
+      "query": "What personal events allow a Sum Insured increase under Guaranteed Future Insurability?",
+      "min_results": 1,
+      "terms": [
+        "guaranteed future insurability",
+        "marriage",
+        "mortgage"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Built-in Benefits",
+            "Guaranteed Future Insurability"
+          ]
+        }
+      ],
+      "judge_rubric": "Must list personal events such as marriage, birth/adoption, first mortgage, with increase caps."
+    },
+    {
+      "expect_abstain": false,
+      "legacy": false,
+      "id": "super-01",
+      "category": "specific",
+      "query": "How do Superannuation Plans differ from Ordinary Plans under Priority Protection?",
+      "min_results": 1,
+      "terms": [
+        "superannuation",
+        "trustee",
+        "ordinary"
+      ],
+      "gold_sources": [
+        {
+          "doc_slug": "priority-protection-pds-2025",
+          "section_path": [
+            "Structuring your Priority Protection",
+            "Priority Protection Superannuation Plans"
+          ]
+        }
+      ],
+      "judge_rubric": "Must note Super Plans are owned by a trustee for a fund member; some terms differ from Ordinary Plans."
+    }
+  ]
+}

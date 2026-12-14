@@ -379,15 +379,16 @@ impl<'a, R: ReasoningEngine> BatchSummarizer<'a, R> {
                         .summarize_batch_with_refs(&batch_input)
                         .await
                         .map_err(|e| IngestError::Summarization(e.to_string()))?;
-                    // Map: node_id → (summary, references)
-                    let result_map: HashMap<String, (String, Vec<String>)> = results
-                        .into_iter()
-                        .map(|(id, s, refs)| (id, (s, refs)))
-                        .collect();
-                    Ok::<(Vec<(usize, String)>, HashMap<String, (String, Vec<String>)>), IngestError>((
-                        idx_map,
-                        result_map,
-                    ))
+                    // Map: node_id → SummaryWithMeta
+                    let result_map: HashMap<String, reasondb_core::llm::SummaryWithMeta> =
+                        results.into_iter().collect();
+                    Ok::<
+                        (
+                            Vec<(usize, String)>,
+                            HashMap<String, reasondb_core::llm::SummaryWithMeta>,
+                        ),
+                        IngestError,
+                    >((idx_map, result_map))
                 });
             }
 
@@ -397,8 +398,15 @@ impl<'a, R: ReasoningEngine> BatchSummarizer<'a, R> {
             while let Some(result) = futures.next().await {
                 let (idx_map, result_map) = result?;
                 for (idx, node_id) in idx_map {
-                    if let Some((summary, raw_refs)) = result_map.get(&node_id) {
-                        nodes[idx].summary = summary.clone();
+                    if let Some(meta) = result_map.get(&node_id) {
+                        nodes[idx].summary = meta.summary.clone();
+                        if !meta.aliases.is_empty() {
+                            nodes[idx].metadata.attributes.insert(
+                                reasondb_core::ALIASES_ATTR_KEY.to_string(),
+                                meta.aliases.join(" | "),
+                            );
+                        }
+                        let raw_refs = &meta.references;
                         if !raw_refs.is_empty() {
                             let resolved = Self::resolve_refs(raw_refs, &title_map, &nodes[idx].id);
                             // Filter out nodes whose content is mostly "N/A" placeholders

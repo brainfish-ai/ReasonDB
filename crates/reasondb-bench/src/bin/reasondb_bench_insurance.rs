@@ -1,12 +1,16 @@
 //! ReasonDB RAG quality/latency benchmark for insurance documents.
 //!
-//! **Requires a configured live LLM provider.** Port of
-//! `tutorials/data/insurance/benchmark.py`. Do not claim these numbers were
-//! collected unless `REASONDB_LLM_API_KEY` (or equivalent) was present.
+//! **Requires a configured live LLM provider.** Loads the reviewable eval at
+//! `tutorials/data/insurance/eval/insurance_reason_eval.json` (68+ cases). The
+//! original 12 harness cases remain as the `legacy: true` prefix.
+//!
+//! Do not claim these numbers were collected unless `REASONDB_LLM_API_KEY`
+//! (or equivalent) was present.
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use reasondb_bench::{ensure_parent_dir, http_client, index_p95, mean, median, request};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -30,6 +34,14 @@ struct Args {
     #[arg(long, default_value = "")]
     json_out: String,
 
+    /// Path to the reviewable eval JSON (default: tutorials/data/insurance/eval/...).
+    #[arg(long, default_value = "")]
+    eval_file: String,
+
+    /// Only run the first 12 legacy cases (parity with the historical suite).
+    #[arg(long, default_value_t = false)]
+    legacy_only: bool,
+
     /// Limit the number of main suite cases (for spend control).
     #[arg(long)]
     case_limit: Option<usize>,
@@ -37,13 +49,53 @@ struct Args {
     /// Skip the 5-query cross-reference `/v1/search` suite (REASON cases only).
     #[arg(long, default_value_t = false)]
     skip_xref: bool,
+
+    /// Optional cheap LLM-judge via the same Gateway/provider env as the server.
+    #[arg(long, default_value_t = false)]
+    judge: bool,
+
+    /// Max retrieved docs considered for gold recall@k (default 5).
+    #[arg(long, default_value_t = 5)]
+    gold_k: usize,
 }
 
-struct ReasonTest {
-    category: &'static str,
-    query: &'static str,
+#[derive(Debug, Deserialize)]
+struct EvalFile {
+    cases: Vec<EvalCase>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct EvalCase {
+    id: String,
+    category: String,
+    query: String,
+    #[serde(default = "default_min_results")]
     min_results: usize,
-    terms: &'static [&'static str],
+    #[serde(default)]
+    terms: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    legacy: bool,
+    #[serde(default)]
+    expect_abstain: bool,
+    #[serde(default)]
+    gold_sources: Vec<GoldSource>,
+    #[serde(default)]
+    judge_rubric: Option<String>,
+}
+
+fn default_min_results() -> usize {
+    1
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GoldSource {
+    doc_slug: String,
+    #[serde(default)]
+    section_path: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    note: Option<String>,
 }
 
 struct CrossRefTest {
@@ -52,79 +104,80 @@ struct CrossRefTest {
     crossref_terms: &'static [&'static str],
 }
 
-const TESTS: &[ReasonTest] = &[
-    ReasonTest {
-        category: "simple",
-        query: "What is the waiting period for income protection?",
-        min_results: 1,
-        terms: &["waiting period", "wait"],
-    },
-    ReasonTest {
-        category: "simple",
-        query: "What is the maximum benefit amount for total and permanent disability?",
-        min_results: 1,
-        terms: &["benefit", "total", "permanent", "disab"],
-    },
-    ReasonTest {
-        category: "specific",
-        query: "What exclusions apply to income protection claims?",
-        min_results: 1,
-        terms: &["exclusion", "exclud"],
-    },
-    ReasonTest {
-        category: "specific",
-        query: "What are the premium rates or payment options for Priority Protection?",
-        min_results: 1,
-        terms: &["premium", "payment"],
-    },
-    ReasonTest {
-        category: "multi-condition",
-        query: "What happens to a claim if the insured person engages in a hazardous occupation or extreme sport?",
-        min_results: 1,
-        terms: &["dangerous", "activit", "exclusion"],
-    },
-    ReasonTest {
-        category: "multi-condition",
-        query: "Under what circumstances can the insurer cancel or alter a policy?",
-        min_results: 1,
-        terms: &["cancel", "terminat", "policy"],
-    },
-    ReasonTest {
-        category: "comparative",
-        query: "How do the income care plus policy and priority protection policy differ in their definition of disability?",
-        min_results: 2,
-        terms: &["disab", "definition"],
-    },
-    ReasonTest {
-        category: "comparative",
-        query: "What changes were made to the priority protection policy in the 2025 enhancement update?",
-        min_results: 1,
-        terms: &["change", "enhanc", "2025"],
-    },
-    ReasonTest {
-        category: "multi-hop",
-        query: "If a person has a pre-existing mental health condition and later files a disability claim, what exclusions and waiting periods apply?",
-        min_results: 1,
-        terms: &["mental", "pre-existing", "exclusion"],
-    },
-    ReasonTest {
-        category: "multi-hop",
-        query: "What benefit is payable if someone becomes permanently disabled due to an accident and cannot return to their own occupation?",
-        min_results: 1,
-        terms: &["accident", "permanent", "occupation", "benefit"],
-    },
-    ReasonTest {
-        category: "synthesis",
-        query: "List all the different types of insurance benefits available under the priority protection policies",
-        min_results: 1,
-        terms: &["benefit", "protection", "cover"],
-    },
-    ReasonTest {
-        category: "synthesis",
-        query: "What are the key differences between the incorporated by reference document and the main policy document?",
-        min_results: 2,
-        terms: &["incorporat", "reference", "policy"],
-    },
+/// Embedded legacy 12-case suite — kept in sync with eval JSON `legacy-*` prefix.
+const LEGACY_TESTS: &[(&str, &str, usize, &[&str])] = &[
+    (
+        "simple",
+        "What is the waiting period for income protection?",
+        1,
+        &["waiting period", "wait"],
+    ),
+    (
+        "simple",
+        "What is the maximum benefit amount for total and permanent disability?",
+        1,
+        &["benefit", "total", "permanent", "disab"],
+    ),
+    (
+        "specific",
+        "What exclusions apply to income protection claims?",
+        1,
+        &["exclusion", "exclud"],
+    ),
+    (
+        "specific",
+        "What are the premium rates or payment options for Priority Protection?",
+        1,
+        &["premium", "payment"],
+    ),
+    (
+        "multi-condition",
+        "What happens to a claim if the insured person engages in a hazardous occupation or extreme sport?",
+        1,
+        &["dangerous", "activit", "exclusion"],
+    ),
+    (
+        "multi-condition",
+        "Under what circumstances can the insurer cancel or alter a policy?",
+        1,
+        &["cancel", "terminat", "policy"],
+    ),
+    (
+        "comparative",
+        "How do the income care plus policy and priority protection policy differ in their definition of disability?",
+        2,
+        &["disab", "definition"],
+    ),
+    (
+        "comparative",
+        "What changes were made to the priority protection policy in the 2025 enhancement update?",
+        1,
+        &["change", "enhanc", "2025"],
+    ),
+    (
+        "multi-hop",
+        "If a person has a pre-existing mental health condition and later files a disability claim, what exclusions and waiting periods apply?",
+        1,
+        &["mental", "pre-existing", "exclusion"],
+    ),
+    (
+        "multi-hop",
+        "What benefit is payable if someone becomes permanently disabled due to an accident and cannot return to their own occupation?",
+        1,
+        &["accident", "permanent", "occupation", "benefit"],
+    ),
+    (
+        "synthesis",
+        "List all the different types of insurance benefits available under the priority protection policies",
+        1,
+        &["benefit", "protection", "cover"],
+    ),
+    (
+        "synthesis",
+        "What are the key differences between the incorporated by reference document and the main policy document?",
+        2,
+        &["incorporat", "reference", "policy"],
+    ),
 ];
 
 const CROSSREF_TESTS: &[CrossRefTest] = &[
@@ -155,6 +208,62 @@ const CROSSREF_TESTS: &[CrossRefTest] = &[
     },
 ];
 
+fn default_eval_path() -> PathBuf {
+    // Prefer repo-relative path from CWD; fall back to nested tutorials path.
+    let primary = PathBuf::from("tutorials/data/insurance/eval/insurance_reason_eval.json");
+    if primary.exists() {
+        return primary;
+    }
+    let alt = PathBuf::from("eval/insurance_reason_eval.json");
+    if alt.exists() {
+        alt
+    } else {
+        primary
+    }
+}
+
+fn load_cases(args: &Args) -> Result<Vec<EvalCase>> {
+    if args.legacy_only {
+        return Ok(legacy_cases());
+    }
+    let path = if args.eval_file.is_empty() {
+        default_eval_path()
+    } else {
+        PathBuf::from(&args.eval_file)
+    };
+    if path.exists() {
+        let raw = std::fs::read_to_string(&path)
+            .with_context(|| format!("read eval file {}", path.display()))?;
+        let file: EvalFile = serde_json::from_str(&raw)
+            .with_context(|| format!("parse eval file {}", path.display()))?;
+        Ok(file.cases)
+    } else {
+        eprintln!(
+            "WARN: eval file {} not found; falling back to embedded legacy 12 cases",
+            path.display()
+        );
+        Ok(legacy_cases())
+    }
+}
+
+fn legacy_cases() -> Vec<EvalCase> {
+    LEGACY_TESTS
+        .iter()
+        .enumerate()
+        .map(|(i, (cat, q, min, terms))| EvalCase {
+            id: format!("legacy-{:02}", i + 1),
+            category: (*cat).to_string(),
+            query: (*q).to_string(),
+            min_results: *min,
+            terms: terms.iter().map(|t| (*t).to_string()).collect(),
+            legacy: true,
+            expect_abstain: false,
+            gold_sources: Vec::new(),
+            judge_rubric: None,
+        })
+        .collect()
+}
+
 fn content_of(doc: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(nodes) = doc.get("matched_nodes").and_then(|v| v.as_array()) {
@@ -162,7 +271,20 @@ fn content_of(doc: &Value) -> String {
             if let Some(c) = node.get("content").and_then(|v| v.as_str()) {
                 parts.push(c.to_string());
             }
+            if let Some(t) = node.get("title").and_then(|v| v.as_str()) {
+                parts.push(t.to_string());
+            }
+            if let Some(path) = node.get("path").and_then(|v| v.as_array()) {
+                for p in path {
+                    if let Some(s) = p.as_str() {
+                        parts.push(s.to_string());
+                    }
+                }
+            }
         }
+    }
+    if let Some(t) = doc.get("title").and_then(|v| v.as_str()) {
+        parts.push(t.to_string());
     }
     if parts.is_empty() {
         parts.push(doc.to_string());
@@ -170,7 +292,7 @@ fn content_of(doc: &Value) -> String {
     parts.join(" ").to_lowercase()
 }
 
-fn check_terms(content: &str, terms: &[&str]) -> f64 {
+fn check_terms(content: &str, terms: &[String]) -> f64 {
     if terms.is_empty() {
         return 1.0;
     }
@@ -181,24 +303,119 @@ fn check_terms(content: &str, terms: &[&str]) -> f64 {
     found as f64 / terms.len() as f64
 }
 
+fn check_terms_static(content: &str, terms: &[&str]) -> f64 {
+    let owned: Vec<String> = terms.iter().map(|t| (*t).to_string()).collect();
+    check_terms(content, &owned)
+}
+
+/// Gold recall@k: fraction of gold sources that have at least one section-path
+/// segment matching a retrieved node path/title (or slug hint in the doc title).
+fn gold_recall_at_k(docs: &[Value], gold: &[GoldSource], k: usize) -> f64 {
+    if gold.is_empty() {
+        return 1.0;
+    }
+    let top: Vec<&Value> = docs.iter().take(k).collect();
+    let mut hit = 0usize;
+    for g in gold {
+        let slug_hint = g.doc_slug.replace('-', " ").to_lowercase();
+        let matched = top.iter().any(|doc| {
+            let title = doc
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let slug_ok = slug_hint
+                .split_whitespace()
+                .any(|w| w.len() > 3 && title.contains(w))
+                || title.contains(&g.doc_slug.to_lowercase());
+            let path_blob = content_of(doc);
+            let path_ok = g.section_path.iter().any(|seg| {
+                let s = seg.to_lowercase();
+                !s.is_empty() && path_blob.contains(&s)
+            });
+            // Prefer section match; slug alone is a weak signal.
+            path_ok || (slug_ok && g.section_path.is_empty())
+        });
+        if matched {
+            hit += 1;
+        }
+    }
+    hit as f64 / gold.len() as f64
+}
+
+fn cheap_llm_judge(
+    client: &reqwest::blocking::Client,
+    query: &str,
+    evidence: &str,
+    rubric: &str,
+) -> Option<f64> {
+    let key = std::env::var("AI_GATEWAY_API_KEY")
+        .or_else(|_| std::env::var("VERCEL_TEAM_TOKEN"))
+        .or_else(|_| std::env::var("REASONDB_LLM_API_KEY"))
+        .ok()?;
+    let model = std::env::var("REASONDB_MODEL").unwrap_or_else(|_| "openai/gpt-6-luna".into());
+    let base = std::env::var("REASONDB_JUDGE_BASE_URL")
+        .unwrap_or_else(|_| "https://ai-gateway.vercel.sh/v1".into());
+    let prompt = format!(
+        "Score 0.0-1.0 whether the evidence answers the query per the rubric. Reply with ONLY a number.\nQuery: {query}\nRubric: {rubric}\nEvidence:\n{}",
+        evidence.chars().take(2500).collect::<String>()
+    );
+    let body = json!({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 1024,
+        "temperature": 0
+    });
+    let mut req = client.post(format!("{}/chat/completions", base.trim_end_matches('/')));
+    req = req.header("authorization", format!("Bearer {key}"));
+    req = req.header("content-type", "application/json");
+    let resp = req.json(&body).send().ok()?;
+    let v: Value = resp.json().ok()?;
+    let text = v
+        .pointer("/choices/0/message/content")
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
+    text.split_whitespace().find_map(|tok| {
+        tok.trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
+            .parse()
+            .ok()
+    })
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     let base = args.base_url.trim_end_matches('/').to_string();
     let client = http_client(120)?;
 
+    let mut cases = load_cases(&args)?;
+    if let Some(n) = args.case_limit {
+        cases.truncate(n);
+    }
+
     println!("{}", "=".repeat(72));
     println!("ReasonDB RAG Benchmark — Insurance Documents");
     println!("{}", "=".repeat(72));
     println!("NOTE: This harness requires a live LLM. Results are invalid without API keys.");
+    println!("Cache: every REASON request sets nocache=true (bypass query-result cache).");
     println!(
-        "{:<3} {:<16} {:>7} {:>8} {:>7}  Query",
-        "#", "Category", "Time", "Results", "Terms"
+        "Cases: {} (legacy_only={}, judge={})",
+        cases.len(),
+        args.legacy_only,
+        args.judge
+    );
+    println!(
+        "{:<3} {:<16} {:>7} {:>8} {:>7} {:>7} {:>5}  Query",
+        "#", "Category", "Time", "Results", "Terms", "Gold@k", "Abs"
     );
     println!("{}", "-".repeat(72));
 
     let mut results_by_cat: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut all_times = Vec::new();
     let mut all_term_scores = Vec::new();
+    let mut all_gold_scores = Vec::new();
+    let mut all_judge_scores = Vec::new();
+    let mut abstain_correct = 0usize;
+    let mut abstain_total = 0usize;
     let mut failures: Vec<(usize, String, usize, f64)> = Vec::new();
 
     let mut total_input_tokens = 0u64;
@@ -210,27 +427,36 @@ fn main() -> Result<()> {
     let mut cascade_escalated = 0u64;
     let mut cascade_rates: Vec<f64> = Vec::new();
     let mut traces_fetched = 0u64;
+    let mut cache_hits = 0u64;
+    let mut tr_expanded = 0u64;
+    let mut tr_suff_checked = 0u64;
+    let mut tr_retried = 0u64;
+    let mut tr_suff_abstained = 0u64;
 
-    let suite: Vec<&ReasonTest> = match args.case_limit {
-        Some(n) => TESTS.iter().take(n).collect(),
-        None => TESTS.iter().collect(),
-    };
-
-    for (i, test) in suite.iter().enumerate() {
+    for (i, test) in cases.iter().enumerate() {
         let idx = i + 1;
         let rql = format!(
             "SELECT * FROM {} REASON '{}' LIMIT 5",
-            args.table, test.query
+            args.table,
+            test.query.replace('\\', "\\\\").replace('\'', "\\'")
         );
         let t0 = Instant::now();
         match request(
             &client,
             "POST",
             &format!("{base}/v1/query"),
-            Some(&json!({ "query": rql })),
+            Some(&json!({ "query": rql, "nocache": true })),
         ) {
             Ok(resp) if (200..300).contains(&resp.status) => {
                 let elapsed = t0.elapsed().as_secs_f64();
+                if resp
+                    .body
+                    .pointer("/stats/index_used")
+                    .and_then(|v| v.as_str())
+                    == Some("cache")
+                {
+                    cache_hits += 1;
+                }
                 let docs = resp
                     .body
                     .get("documents")
@@ -238,23 +464,104 @@ fn main() -> Result<()> {
                     .cloned()
                     .unwrap_or_default();
                 let n_results = docs.len();
+                let abstained = resp
+                    .body
+                    .get("abstained")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || n_results == 0;
                 let all_content = docs.iter().map(content_of).collect::<Vec<_>>().join(" ");
-                let term_score = check_terms(&all_content, test.terms);
-                let pass = n_results >= test.min_results && term_score >= 0.5;
+                let term_score = if test.expect_abstain {
+                    if abstained {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    check_terms(&all_content, &test.terms)
+                };
+                let gold_score = if test.expect_abstain {
+                    if abstained {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    gold_recall_at_k(&docs, &test.gold_sources, args.gold_k)
+                };
+
+                if test.expect_abstain {
+                    abstain_total += 1;
+                    if abstained {
+                        abstain_correct += 1;
+                    }
+                }
+
+                let judge_score = if args.judge {
+                    if test.expect_abstain {
+                        Some(if abstained { 1.0 } else { 0.0 })
+                    } else {
+                        let rubric = test
+                            .judge_rubric
+                            .clone()
+                            .unwrap_or_else(|| "Answer must be supported by the evidence.".into());
+                        cheap_llm_judge(&client, &test.query, &all_content, &rubric)
+                    }
+                } else {
+                    None
+                };
+
+                let pass = if test.expect_abstain {
+                    abstained
+                } else {
+                    n_results >= test.min_results && term_score >= 0.5
+                };
                 let status = if pass { "✓" } else { "✗" };
-                let qshort: String = test.query.chars().take(55).collect();
+                let qshort: String = test.query.chars().take(48).collect();
                 println!(
-                    "{idx:<3} {:<16} {elapsed:>6.1}s {n_results:>6}   {:>4.0}% {status}  {qshort}",
+                    "{idx:<3} {:<16} {elapsed:>6.1}s {n_results:>6}   {:>4.0}% {:>6.0}% {:>4} {status}  {qshort}",
                     test.category,
-                    term_score * 100.0
+                    term_score * 100.0,
+                    gold_score * 100.0,
+                    if abstained { "Y" } else { "n" }
                 );
 
-                // Best-effort: pull usage from persisted trace when present.
+                let mut trace_info = Value::Null;
                 if let Some(tid) = resp.body.get("trace_id").and_then(|v| v.as_str()) {
                     let trace_url = format!("{base}/v1/tables/{}/traces/{tid}", args.table_id);
                     if let Ok(tr) = request(&client, "GET", &trace_url, None) {
                         if (200..300).contains(&tr.status) {
                             traces_fetched += 1;
+                            let ex = tr
+                                .body
+                                .pointer("/expansion/expanded")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let sc = tr
+                                .body
+                                .pointer("/sufficiency/checked")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let rt = tr
+                                .body
+                                .pointer("/sufficiency/retried")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let sa = tr
+                                .body
+                                .pointer("/sufficiency/abstained")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            tr_expanded += ex as u64;
+                            tr_suff_checked += sc as u64;
+                            tr_retried += rt as u64;
+                            tr_suff_abstained += sa as u64;
+                            trace_info = json!({
+                                "expanded": ex, "sufficiency_checked": sc, "retried": rt, "suff_abstained": sa,
+                                "llm_calls": tr.body.pointer("/llm_usage/calls").and_then(|v| v.as_u64()),
+                                "expansion_reason": tr.body.pointer("/expansion/reason"),
+                                "sufficiency_reason": tr.body.pointer("/sufficiency/reason"),
+                            });
                             if let Some(c) = tr.body.get("rerank_cascade") {
                                 if c.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
                                     cascade_candidates +=
@@ -290,43 +597,55 @@ fn main() -> Result<()> {
 
                 all_times.push(elapsed);
                 all_term_scores.push(term_score);
+                all_gold_scores.push(gold_score);
+                if let Some(j) = judge_score {
+                    all_judge_scores.push(j);
+                }
                 results_by_cat
-                    .entry(test.category.to_string())
+                    .entry(test.category.clone())
                     .or_default()
                     .push(json!({
+                        "id": test.id,
                         "query": test.query,
                         "time": elapsed,
                         "results": n_results,
                         "term_score": term_score,
-                        "pass": pass
+                        "gold_recall_at_k": gold_score,
+                        "judge_score": judge_score,
+                        "abstained": abstained,
+                        "expect_abstain": test.expect_abstain,
+                        "pass": pass,
+                        "trace": trace_info
                     }));
                 if !pass {
-                    failures.push((idx, test.query.to_string(), n_results, term_score));
+                    failures.push((idx, test.query.clone(), n_results, term_score));
                 }
             }
             Ok(resp) => {
                 let elapsed = t0.elapsed().as_secs_f64();
-                let qshort: String = test.query.chars().take(55).collect();
+                let qshort: String = test.query.chars().take(48).collect();
                 println!(
-                    "{idx:<3} {:<16} {elapsed:>6.1}s {:>6}   {:>5}  {qshort}",
-                    test.category, "ERROR", "N/A"
+                    "{idx:<3} {:<16} {elapsed:>6.1}s {:>6}   {:>5} {:>6} {:>4}  {qshort}",
+                    test.category, "ERROR", "N/A", "N/A", "?"
                 );
                 eprintln!("  HTTP {}: {}", resp.status, resp.body);
-                failures.push((idx, test.query.to_string(), 0, 0.0));
+                failures.push((idx, test.query.clone(), 0, 0.0));
                 all_times.push(elapsed);
                 all_term_scores.push(0.0);
+                all_gold_scores.push(0.0);
             }
             Err(err) => {
                 let elapsed = t0.elapsed().as_secs_f64();
-                let qshort: String = test.query.chars().take(55).collect();
+                let qshort: String = test.query.chars().take(48).collect();
                 println!(
-                    "{idx:<3} {:<16} {elapsed:>6.1}s {:>6}   {:>5}  {qshort}",
-                    test.category, "ERROR", "N/A"
+                    "{idx:<3} {:<16} {elapsed:>6.1}s {:>6}   {:>5} {:>6} {:>4}  {qshort}",
+                    test.category, "ERROR", "N/A", "N/A", "?"
                 );
                 eprintln!("  {err}");
-                failures.push((idx, test.query.to_string(), 0, 0.0));
+                failures.push((idx, test.query.clone(), 0, 0.0));
                 all_times.push(elapsed);
                 all_term_scores.push(0.0);
+                all_gold_scores.push(0.0);
             }
         }
     }
@@ -343,18 +662,41 @@ fn main() -> Result<()> {
             all_times.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
         );
     }
+    println!("  Cache hits   : {cache_hits} (should be 0 with nocache=true)");
 
     println!("\nQUALITY SUMMARY");
-    let passed = all_term_scores.iter().filter(|&&s| s >= 0.5).count();
+    let passed = results_by_cat
+        .values()
+        .flatten()
+        .filter(|x| x.get("pass").and_then(|v| v.as_bool()) == Some(true))
+        .count();
+    let suite_len = cases.len().max(1);
     println!(
         "  Term recall  : {:.0}% avg",
         mean(&all_term_scores) * 100.0
     );
-    let suite_len = suite.len().max(1);
+    println!(
+        "  Gold recall@{k}: {:.0}% avg",
+        mean(&all_gold_scores) * 100.0,
+        k = args.gold_k
+    );
+    if !all_judge_scores.is_empty() {
+        println!(
+            "  Judge score  : {:.0}% avg ({} scored)",
+            mean(&all_judge_scores) * 100.0,
+            all_judge_scores.len()
+        );
+    }
+    if abstain_total > 0 {
+        println!(
+            "  Abstention   : {abstain_correct}/{abstain_total} ({:.0}%)",
+            abstain_correct as f64 / abstain_total as f64 * 100.0
+        );
+    }
     println!(
         "  Pass rate    : {}/{} queries ({:.0}%)",
         passed,
-        suite.len(),
+        cases.len(),
         passed as f64 / suite_len as f64 * 100.0
     );
     if total_llm_calls > 0 || total_input_tokens > 0 {
@@ -400,48 +742,11 @@ fn main() -> Result<()> {
         }
     }
 
-    println!("\n{}", "=".repeat(72));
-    println!("COMPARISON vs TOP RAG BENCHMARKS (insurance/legal domain)");
-    println!("{}", "-".repeat(72));
-    let our_recall = mean(&all_term_scores);
-    let our_latency = median(&all_times);
-    println!(
-        "  {:<30} {:>12} {:>12}",
-        "Metric", "ReasonDB", "Typical RAG"
-    );
-    println!(
-        "  {:<30} {:>11.0}% {:>12}",
-        "Context recall (term match)",
-        our_recall * 100.0,
-        "60-75%"
-    );
-    println!(
-        "  {:<30} {:>10.1}s {:>12}",
-        "Median latency", our_latency, "15-45s"
-    );
-    println!(
-        "  {:<30} {:>11.0}% {:>12}",
-        "Pass rate",
-        passed as f64 / suite_len as f64 * 100.0,
-        "55-70%"
-    );
-    println!();
-    println!("  Note: Typical RAG baselines use chunked retrieval (no tree structure).");
-    println!("  ReasonDB uses BM25 node hits + LLM verification on semantically-indexed");
-    println!("  tree nodes, which provides better precision on domain-specific corpora.");
-    println!("{}", "=".repeat(72));
-
     // Cross-reference suite
     println!();
     println!("{}", "=".repeat(72));
     println!("CROSS-REFERENCE RETRIEVAL BENCHMARK");
-    println!("Tests whether cross_ref_sections surface related content not in primary hits");
     println!("{}", "=".repeat(72));
-    println!(
-        "{:<3} {:>7} {:>5} {:>8} {:>8}  Query",
-        "#", "Time", "Refs", "Primary", "w/Refs"
-    );
-    println!("{}", "-".repeat(72));
 
     let mut xref_times = Vec::new();
     let mut xref_with_refs = 0usize;
@@ -505,58 +810,38 @@ fn main() -> Result<()> {
                 let combined = format!("{primary_content} {crossref_content}");
                 let mut all_terms = test.primary_terms.to_vec();
                 all_terms.extend_from_slice(test.crossref_terms);
-                let primary_score = check_terms(&primary_content, &all_terms);
-                let combined_score = check_terms(&combined, &all_terms);
+                let primary_score = check_terms_static(&primary_content, &all_terms);
+                let combined_score = check_terms_static(&combined, &all_terms);
                 xref_times.push(elapsed);
                 xref_primary_scores.push(primary_score);
                 xref_combined_scores.push(combined_score);
                 if total_refs > 0 {
                     xref_with_refs += 1;
                 }
-                let gain = combined_score - primary_score;
-                let gain_str = if gain > 0.0 {
-                    format!("+{:.0}%", gain * 100.0)
-                } else {
-                    format!(" {:.0}%", gain * 100.0)
-                };
                 let qshort: String = test.query.chars().take(50).collect();
                 println!(
-                    "{idx:<3} {elapsed:>6.1}s {total_refs:>5}  {:>6.0}%  {:>6.0}% ({gain_str})  {qshort}",
+                    "{idx:<3} {elapsed:>6.1}s refs={total_refs} primary={:.0}% combined={:.0}%  {qshort}",
                     primary_score * 100.0,
                     combined_score * 100.0
                 );
             }
             Ok(resp) => {
-                let elapsed = t0.elapsed().as_secs_f64();
-                let qshort: String = test.query.chars().take(50).collect();
-                println!(
-                    "{idx:<3} {elapsed:>6.1}s  {:>5}  {:>7}  {:>7}  {qshort}",
-                    "ERR", "N/A", "N/A"
-                );
                 xref_failures.push((idx, test.query.to_string(), format!("HTTP {}", resp.status)));
-                xref_times.push(elapsed);
+                xref_times.push(t0.elapsed().as_secs_f64());
                 xref_primary_scores.push(0.0);
                 xref_combined_scores.push(0.0);
             }
             Err(err) => {
-                let elapsed = t0.elapsed().as_secs_f64();
-                let qshort: String = test.query.chars().take(50).collect();
-                println!(
-                    "{idx:<3} {elapsed:>6.1}s  {:>5}  {:>7}  {:>7}  {qshort}",
-                    "ERR", "N/A", "N/A"
-                );
                 xref_failures.push((idx, test.query.to_string(), err.to_string()));
-                xref_times.push(elapsed);
+                xref_times.push(t0.elapsed().as_secs_f64());
                 xref_primary_scores.push(0.0);
                 xref_combined_scores.push(0.0);
             }
         }
     }
 
-    println!("{}", "=".repeat(72));
     let avg_primary = mean(&xref_primary_scores);
     let avg_combined = mean(&xref_combined_scores);
-    let avg_gain = avg_combined - avg_primary;
     println!("\nCROSS-REFERENCE SUMMARY");
     println!(
         "  Queries with ≥1 cross-ref : {}/{}",
@@ -564,20 +849,12 @@ fn main() -> Result<()> {
         xref_suite.len()
     );
     println!("  Avg primary recall        : {:.0}%", avg_primary * 100.0);
-    println!(
-        "  Avg recall w/ cross-refs  : {:.0}%  ({:+.0}% gain)",
-        avg_combined * 100.0,
-        avg_gain * 100.0
-    );
-    println!("  Avg latency               : {:.1}s", mean(&xref_times));
+    println!("  Avg recall w/ cross-refs  : {:.0}%", avg_combined * 100.0);
     if !xref_failures.is_empty() {
-        println!("\n  FAILURES:");
         for (idx, q, err) in &xref_failures {
-            let qshort: String = q.chars().take(50).collect();
-            println!("    [{idx}] {qshort}: {err}");
+            println!("    [{idx}] {q}: {err}");
         }
     }
-    println!("{}", "=".repeat(72));
 
     if !args.json_out.is_empty() {
         let path = PathBuf::from(&args.json_out);
@@ -587,7 +864,11 @@ fn main() -> Result<()> {
             "table": args.table,
             "table_id": args.table_id,
             "requires_llm": true,
+            "nocache": true,
+            "cache_hits": cache_hits,
             "case_limit": args.case_limit,
+            "legacy_only": args.legacy_only,
+            "judge_enabled": args.judge,
             "reason_tests": results_by_cat,
             "avg_latency_s": mean(&all_times),
             "median_latency_s": median(&all_times),
@@ -595,6 +876,12 @@ fn main() -> Result<()> {
             "latency_p50_ms": median(&all_times) * 1000.0,
             "latency_p95_ms": index_p95(&all_times) * 1000.0,
             "term_recall_avg": mean(&all_term_scores),
+            "gold_recall_at_k_avg": mean(&all_gold_scores),
+            "gold_k": args.gold_k,
+            "judge_score_avg": if all_judge_scores.is_empty() { None::<f64> } else { Some(mean(&all_judge_scores)) },
+            "abstention_accuracy": if abstain_total == 0 { None::<f64> } else { Some(abstain_correct as f64 / abstain_total as f64) },
+            "abstain_correct": abstain_correct,
+            "abstain_total": abstain_total,
             "accuracy": passed as f64 / suite_len as f64,
             "pass_rate": passed as f64 / suite_len as f64,
             "llm_calls": total_llm_calls,
@@ -602,12 +889,16 @@ fn main() -> Result<()> {
             "output_tokens": total_output_tokens,
             "estimated_cost_usd": if cost_samples > 0 { Some(total_estimated_cost) } else { None::<f64> },
             "traces_fetched": traces_fetched,
+            "expanded_queries": tr_expanded,
+            "sufficiency_checked_queries": tr_suff_checked,
+            "retried_queries": tr_retried,
+            "sufficiency_abstained_queries": tr_suff_abstained,
             "rerank_candidates": cascade_candidates,
             "rerank_escalated": cascade_escalated,
             "escalation_rate": if cascade_candidates > 0 { Some(cascade_escalated as f64 / cascade_candidates as f64) } else { None::<f64> },
             "escalation_rate_per_query_avg": if cascade_rates.is_empty() { None::<f64> } else { Some(mean(&cascade_rates)) },
             "passed": passed,
-            "cases": suite.len(),
+            "cases": cases.len(),
             "xref_avg_primary": avg_primary,
             "xref_avg_combined": avg_combined,
         });
@@ -620,4 +911,62 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_suite_has_twelve_cases_including_case_five() {
+        assert_eq!(LEGACY_TESTS.len(), 12);
+        assert!(LEGACY_TESTS[4]
+            .1
+            .contains("hazardous occupation or extreme sport"));
+        assert_eq!(LEGACY_TESTS[4].3, &["dangerous", "activit", "exclusion"]);
+    }
+
+    #[test]
+    fn gold_recall_matches_section_path_in_content() {
+        let docs = vec![json!({
+            "title": "AIA Priority Protection Product Disclosure Statement (Nov 2025)",
+            "matched_nodes": [{
+                "title": "Exclusions",
+                "content": "your participation in any occupation, sport or pastime",
+                "path": ["Complimentary Interim Cover", "Exclusions"]
+            }]
+        })];
+        let gold = vec![GoldSource {
+            doc_slug: "priority-protection-pds-2025".into(),
+            section_path: vec!["Exclusions".into()],
+            note: None,
+        }];
+        assert!((gold_recall_at_k(&docs, &gold, 5) - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn term_check_is_substring_based() {
+        let score = check_terms(
+            "dangerous activity exclusion applies",
+            &["dangerous".into(), "activit".into(), "exclusion".into()],
+        );
+        assert!((score - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn eval_json_parses_when_present() {
+        let path = PathBuf::from("tutorials/data/insurance/eval/insurance_reason_eval.json");
+        if !path.exists() {
+            return;
+        }
+        let file: EvalFile = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(file.cases.len() >= 60);
+        assert!(file.cases[..12].iter().all(|c| c.legacy));
+        assert_eq!(
+            file.cases[4].query,
+            "What happens to a claim if the insured person engages in a hazardous occupation or extreme sport?"
+        );
+        let abstain = file.cases.iter().filter(|c| c.expect_abstain).count();
+        assert!(abstain >= 8);
+    }
 }

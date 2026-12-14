@@ -5,7 +5,7 @@
 //! score that complements BM25 — cheap and zero LLM calls.
 
 use crate::error::Result;
-use crate::query_filter::count_term_matches;
+use crate::reason_config::WeightedTerm;
 use crate::store::NodeStore;
 
 /// Result of tree-grepping a single document.
@@ -35,6 +35,23 @@ const FIELD_WEIGHT_CONTENT: f32 = 1.0;
 /// Recursively grep through a document's node tree, scoring term matches
 /// at each level. Shallower matches and title matches are weighted higher.
 pub fn tree_grep(store: &NodeStore, document_id: &str, terms: &[String]) -> Result<TreeGrepResult> {
+    let weighted: Vec<WeightedTerm> = terms
+        .iter()
+        .map(|t| WeightedTerm {
+            term: t.clone(),
+            weight: 1.0,
+        })
+        .collect();
+    tree_grep_weighted(store, document_id, &weighted)
+}
+
+/// Like [`tree_grep`], but expansion/synonym terms can carry a lower weight
+/// so they boost recall without dominating original-query matches.
+pub fn tree_grep_weighted(
+    store: &NodeStore,
+    document_id: &str,
+    terms: &[WeightedTerm],
+) -> Result<TreeGrepResult> {
     if terms.is_empty() {
         return Ok(TreeGrepResult {
             document_id: document_id.to_string(),
@@ -53,15 +70,21 @@ pub fn tree_grep(store: &NodeStore, document_id: &str, terms: &[String]) -> Resu
     };
 
     let mut hits = Vec::new();
-    let total_terms = terms.len() as f32;
+    let total_weight: f32 = terms
+        .iter()
+        .map(|t| t.weight)
+        .sum::<f32>()
+        .max(f32::EPSILON);
 
-    grep_node(store, &root, terms, total_terms, &mut hits)?;
+    grep_node_weighted(store, &root, terms, &mut hits)?;
 
     let structural_score = hits
         .iter()
         .map(|hit| {
             let depth_weight = 1.0 / (1.0 + hit.depth as f32);
-            let base_score = hit.match_count as f32 / total_terms;
+            // `match_count` stores a scaled integer of weighted matches * 100.
+            let weighted_matches = hit.match_count as f32 / 100.0;
+            let base_score = weighted_matches / total_weight;
 
             let mut field_score = 0.0_f32;
             if hit.title_match {
@@ -85,38 +108,52 @@ pub fn tree_grep(store: &NodeStore, document_id: &str, terms: &[String]) -> Resu
     })
 }
 
-fn grep_node(
+fn weighted_term_match_score(text: &str, terms: &[WeightedTerm]) -> (usize, f32) {
+    let lower = text.to_lowercase();
+    let mut count = 0usize;
+    let mut weight = 0.0_f32;
+    for t in terms {
+        if lower.contains(t.term.as_str()) {
+            count += 1;
+            weight += t.weight;
+        }
+    }
+    (count, weight)
+}
+
+fn grep_node_weighted(
     store: &NodeStore,
     node: &crate::model::PageNode,
-    terms: &[String],
-    _total_terms: f32,
+    terms: &[WeightedTerm],
     hits: &mut Vec<TreeGrepHit>,
 ) -> Result<()> {
-    let title_matches = count_term_matches(&node.title, terms);
-    let summary_matches = count_term_matches(&node.summary, terms);
-    let content_matches = node
+    let (title_count, title_w) = weighted_term_match_score(&node.title, terms);
+    let (summary_count, summary_w) = weighted_term_match_score(&node.summary, terms);
+    let (content_count, content_w) = node
         .content
         .as_deref()
-        .map(|c| count_term_matches(c, terms))
-        .unwrap_or(0);
+        .map(|c| weighted_term_match_score(c, terms))
+        .unwrap_or((0, 0.0));
 
-    let total_match_count = title_matches.max(summary_matches).max(content_matches);
+    let best_count = title_count.max(summary_count).max(content_count);
+    let best_weight = title_w.max(summary_w).max(content_w);
 
-    if total_match_count > 0 {
+    if best_count > 0 {
         hits.push(TreeGrepHit {
             node_id: node.id.clone(),
             title: node.title.clone(),
             depth: node.depth,
-            title_match: title_matches > 0,
-            summary_match: summary_matches > 0,
-            content_match: content_matches > 0,
-            match_count: total_match_count,
+            title_match: title_count > 0,
+            summary_match: summary_count > 0,
+            content_match: content_count > 0,
+            // Preserve fractional expansion weights as fixed-point * 100.
+            match_count: (best_weight * 100.0).round() as usize,
         });
     }
 
     let children = store.get_children(node)?;
     for child in &children {
-        grep_node(store, child, terms, _total_terms, hits)?;
+        grep_node_weighted(store, child, terms, hits)?;
     }
 
     Ok(())
@@ -248,5 +285,36 @@ mod tests {
         let (store, doc_id) = setup_store_with_tree();
         let result = tree_grep(&store, &doc_id, &[]).unwrap();
         assert_eq!(result.structural_score, 0.0);
+    }
+
+    #[test]
+    fn test_tree_grep_weighted_expansion_terms_boost_recall() {
+        let (store, doc_id) = setup_store_with_tree();
+        // Original query misses "termination"; expansion synonym finds it at lower weight.
+        let terms = vec![
+            WeightedTerm {
+                term: "payment".into(),
+                weight: 1.0,
+            },
+            WeightedTerm {
+                term: "termin".into(),
+                weight: 0.5,
+            },
+        ];
+        let result = tree_grep_weighted(&store, &doc_id, &terms).unwrap();
+        assert!(result.structural_score > 0.0);
+        assert!(result
+            .matched_nodes
+            .iter()
+            .any(|h| h.title.to_lowercase().contains("termination")));
+    }
+
+    #[test]
+    fn test_unweighted_api_still_counts_matches() {
+        let (store, doc_id) = setup_store_with_tree();
+        let plain = extract_query_terms("termination");
+        let result = tree_grep(&store, &doc_id, &plain).unwrap();
+        // match_count is fixed-point weight*100; one term at weight 1.0 => 100
+        assert!(result.matched_nodes.iter().any(|h| h.match_count == 100));
     }
 }

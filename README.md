@@ -104,7 +104,7 @@ ReasonDB solves this by letting the LLM **reason through** your documents - not 
 
 <h2>Benchmarks</h2>
 
-Insurance REASON quality/cost on the Vercel AI Gateway (4 policy docs → **1,927** summarized nodes, **12** queries). Numbers below are from committed result files under [`benches/results/`](./benches/results/); costs are **Gateway list prices** (no cache discount). Pass rate is the harness term-match bar (≥50% expected terms), not a human judgment.
+Insurance REASON quality/cost on the Vercel AI Gateway (4 policy docs → **1,927** summarized nodes). Historical numbers below used the **12**-case legacy subset; the default harness now loads a **68**-case reviewable eval (`tutorials/data/insurance/eval/`) with gold section labels, abstention cases, and optional LLM-judge. Costs are **Gateway list prices** (no cache discount). Pass rate is the harness term-match bar (≥50% expected terms), not a human judgment. Benchmark REASON requests send `nocache: true` so latency is not inflated by query-cache hits (fresh matrix cells already start with an empty cache; the gpt-4o p50 of **0.94 s** in the table below is therefore not explained by cache hits within a cell).
 
 ### Default model: `gpt-6-luna` vs `gpt-4o` (cascade off)
 
@@ -128,10 +128,16 @@ With that calibrated setup, cascade-on does **not** beat cascade-off on a CPU-on
 export AI_GATEWAY_API_KEY=...
 ./scripts/bench_llm_gateway.sh
 
+# Optional: legacy 12-case subset, spend cap, or LLM judge
+LEGACY_ONLY=1 CASE_LIMIT=12 ./scripts/bench_llm_gateway.sh
+JUDGE=1 CASE_LIMIT=20 SPEND_CAP_USD=2.00 ./scripts/bench_llm_gateway.sh
+
 # Non-LLM Criterion + HTTP suite (no API key)
 ./scripts/run_benchmarks.sh
 # or: make bench / make bench-http / make bench-all
 ```
+
+REASON retrieval knobs (expansion on weak BM25 evidence, opt-in sufficiency/abstain, ingest aliases) are documented in [`docs/guides/configuration.mdx`](./docs/guides/configuration.mdx) (`REASONDB_QUERY_EXPAND`, `REASONDB_SUFFICIENCY_*`, `REASONDB_INGEST_ALIASES`, …). Sufficiency check/retry are off by default pending threshold recalibration.
 
 Full methodology, historical runs, and calibration notes: [`docs/benchmarks.md`](./docs/benchmarks.md).
 

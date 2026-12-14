@@ -1188,6 +1188,7 @@ Rules:
 - is_relevant: true if the content directly answers the query OR provides key information needed to answer any part of it
 - For queries comparing multiple entities (e.g. "Compare Apple, Tesla, and Microsoft revenue"): content about ONE of those entities is highly relevant if it covers the queried metric for that entity — mark is_relevant: true
 - A section that merely mentions a query keyword in passing (e.g. a Docker command in a monitoring setup guide when the query is about Docker support) is NOT relevant — set is_relevant: false
+- is_sufficient: true ONLY when the content alone is enough to answer the query without retrieving more sections (Sufficient Context). Use false when the content is on-topic but incomplete, or when key conditions/exceptions are missing.
 - relevance_score: rate on an INTEGER scale from 1 to 10. Each level is distinct — choose carefully:
    10 = comprehensive, self-contained answer covering all aspects of the query
     9 = directly and completely answers the query with minor gaps
@@ -1276,6 +1277,7 @@ Rules:
             VerificationResult {
                 is_relevant: false,
                 confidence: 0.0,
+                is_sufficient: Some(false),
             };
             candidates.len()
         ];
@@ -1284,6 +1286,8 @@ Rules:
                 let raw = VerificationResultRaw {
                     is_relevant: score.score >= 5,
                     relevance_score: score.score,
+                    // Score ≥ 8 ⇒ clearly sufficient on the shared rubric.
+                    is_sufficient: Some(score.score >= 8),
                 };
                 out[score.index] = raw.into();
             }
@@ -1306,16 +1310,24 @@ Rules:
             "section summaries"
         };
 
+        let aliases_enabled =
+            crate::reason_config::ReasonRetrievalConfig::from_env().ingest_aliases;
+        let aliases_hint = if aliases_enabled {
+            "\n- Also weave in common alternative phrasings / lay synonyms for domain terms (e.g. hazardous activity for occupation/sport/pastime exclusions) so keyword search can match either wording"
+        } else {
+            ""
+        };
+
         let prompt = format!(
             r#"{}Summarize this {} in 1-2 sentences. Focus on:
 - What topics/concepts are covered
 - Key facts, figures, or conclusions
-- What questions this section could answer
+- What questions this section could answer{}
 
 {}
 
 Provide only the summary, no additional commentary."#,
-            title_hint, node_type, truncated_content
+            title_hint, node_type, aliases_hint, truncated_content
         );
 
         debug!("Summarizing content ({} chars)", content.len());
@@ -1363,6 +1375,15 @@ Provide only the summary, no additional commentary."#,
             .collect::<Vec<_>>()
             .join("\n---\n");
 
+        let aliases_enabled =
+            crate::reason_config::ReasonRetrievalConfig::from_env().ingest_aliases;
+        let aliases_fields = if aliases_enabled {
+            r#"
+- "aliases": 2-6 short alternative phrasings / lay synonyms for concepts in the section (e.g. "dangerous activity", "extreme sport", "hazardous occupation"). Use [] if none apply."#
+        } else {
+            ""
+        };
+
         let prompt = format!(
             r#"Summarize each of the following sections in 1-2 sentences. For each section, focus on:
 - What topics/concepts are covered
@@ -1374,7 +1395,7 @@ Sections to summarize:
 
 Return a JSON object with a "summaries" array. Each element must have:
 - "node_id": the exact node_id from the section header
-- "summary": a 1-2 sentence summary
+- "summary": a 1-2 sentence summary{aliases_fields}
 
 Return summaries for ALL {count} sections."#,
             count = items.len()
@@ -1394,7 +1415,7 @@ Return summaries for ALL {count} sections."#,
     async fn summarize_batch_with_refs(
         &self,
         items: &[(String, String, SummarizationContext)],
-    ) -> Result<Vec<(String, String, Vec<String>)>> {
+    ) -> Result<Vec<(String, crate::llm::SummaryWithMeta)>> {
         if items.is_empty() {
             return Ok(Vec::new());
         }
@@ -1402,7 +1423,14 @@ Return summaries for ALL {count} sections."#,
         if items.len() == 1 {
             let (id, content, ctx) = &items[0];
             let summary = self.summarize(content, ctx).await?;
-            return Ok(vec![(id.clone(), summary, vec![])]);
+            return Ok(vec![(
+                id.clone(),
+                crate::llm::SummaryWithMeta {
+                    summary,
+                    references: vec![],
+                    aliases: vec![],
+                },
+            )]);
         }
 
         info!(
@@ -1430,6 +1458,17 @@ Return summaries for ALL {count} sections."#,
             .collect::<Vec<_>>()
             .join("\n---\n");
 
+        let aliases_enabled =
+            crate::reason_config::ReasonRetrievalConfig::from_env().ingest_aliases;
+        let aliases_fields = if aliases_enabled {
+            r#"
+- "aliases": 2-6 short alternative phrasings / lay synonyms for concepts in the section
+  (e.g. "dangerous activity", "extreme sport", "hazardous occupation", "cancel cover").
+  Prefer everyday wording a user might search with. Use [] if none apply."#
+        } else {
+            ""
+        };
+
         let prompt = format!(
             r#"Summarize each section and identify any explicit cross-references to other sections.
 
@@ -1441,7 +1480,7 @@ Return a JSON object with a "summaries" array. Each element must have:
 - "summary": a 1-2 sentence summary covering topics, key facts, and what questions it answers
 - "references": list of verbatim cross-reference strings as they appear in the text
   (e.g. "Section 10.2", "the Exclusions section", "Chapter 5", "Appendix A").
-  Copy the text EXACTLY as it appears. Use [] if no explicit references found.
+  Copy the text EXACTLY as it appears. Use [] if no explicit references found.{aliases_fields}
 
 Only include EXPLICIT textual references (e.g. "see Section X", "refer to the Definitions clause") —
 NOT general topic overlaps. Return [] when a section has no such references.
@@ -1455,7 +1494,16 @@ Return summaries for ALL {count} sections."#,
         Ok(result
             .summaries
             .into_iter()
-            .map(|item| (item.node_id, item.summary, item.references))
+            .map(|item| {
+                (
+                    item.node_id,
+                    crate::llm::SummaryWithMeta {
+                        summary: item.summary,
+                        references: item.references,
+                        aliases: item.aliases,
+                    },
+                )
+            })
             .collect())
     }
 
