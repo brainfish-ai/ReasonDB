@@ -13,6 +13,8 @@ path = "src/main.rs"
 [features]
 default = []
 telemetry = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
+# Local cross-encoder reranker (forwards to reasondb-core; downloads ONNX on first use)
+reranker = ["reasondb-core/reranker"]
 
 [dependencies]
 reasondb-core = { path = "../reasondb-core" }

@@ -145,7 +145,7 @@ impl ReasonDBConfig {
             "chunk_strategy" => self
                 .chunk_strategy
                 .clone()
-                .or_else(|| Some("agentic".to_string())),
+                .or_else(|| Some("markdown_aware".to_string())),
             _ => None,
         }
     }

@@ -135,6 +135,8 @@ mod tests {
                 confidence: 0.92,
                 path: vec!["root".to_string(), "Coverage".to_string()],
             }],
+            llm_usage: None,
+            rerank_cascade: None,
         }
     }
 

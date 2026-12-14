@@ -62,9 +62,11 @@ fn register_default_metrics() {
     // Initialize counters
     counter!("reasondb_http_requests_total", "method" => "GET", "path" => "/health", "status" => "200").absolute(0);
     counter!("reasondb_search_requests_total").absolute(0);
-    counter!("reasondb_llm_calls_total", "provider" => "unknown").absolute(0);
-    counter!("reasondb_llm_tokens_total", "type" => "input").absolute(0);
-    counter!("reasondb_llm_tokens_total", "type" => "output").absolute(0);
+    counter!("reasondb_llm_calls_total", "provider" => "unknown", "model" => "unknown", "kind" => "other", "phase" => "other").absolute(0);
+    counter!("reasondb_llm_tokens_total", "provider" => "unknown", "model" => "unknown", "kind" => "other", "phase" => "other", "type" => "input").absolute(0);
+    counter!("reasondb_llm_tokens_total", "provider" => "unknown", "model" => "unknown", "kind" => "other", "phase" => "other", "type" => "output").absolute(0);
+    counter!("reasondb_rerank_escalations_total").absolute(0);
+    counter!("reasondb_rerank_candidates_total").absolute(0);
 
     // Initialize gauges
     gauge!("reasondb_documents_total").set(0.0);
@@ -143,13 +145,70 @@ pub fn record_search(duration_secs: f64, results_count: usize) {
     histogram!("reasondb_search_results_count").record(results_count as f64);
 }
 
-/// Record an LLM call
-pub fn record_llm_call(provider: &str, duration_secs: f64, input_tokens: u64, output_tokens: u64) {
-    counter!("reasondb_llm_calls_total", "provider" => provider.to_string()).increment(1);
-    histogram!("reasondb_llm_call_duration_seconds", "provider" => provider.to_string())
-        .record(duration_secs);
-    counter!("reasondb_llm_tokens_total", "type" => "input").increment(input_tokens);
-    counter!("reasondb_llm_tokens_total", "type" => "output").increment(output_tokens);
+/// Record an LLM call with provider/model/kind/phase labels.
+pub fn record_llm_call(
+    provider: &str,
+    model: &str,
+    kind: &str,
+    phase: &str,
+    duration_secs: f64,
+    input_tokens: u64,
+    output_tokens: u64,
+) {
+    counter!(
+        "reasondb_llm_calls_total",
+        "provider" => provider.to_string(),
+        "model" => model.to_string(),
+        "kind" => kind.to_string(),
+        "phase" => phase.to_string()
+    )
+    .increment(1);
+    histogram!(
+        "reasondb_llm_call_duration_seconds",
+        "provider" => provider.to_string(),
+        "model" => model.to_string()
+    )
+    .record(duration_secs);
+    counter!(
+        "reasondb_llm_tokens_total",
+        "provider" => provider.to_string(),
+        "model" => model.to_string(),
+        "kind" => kind.to_string(),
+        "phase" => phase.to_string(),
+        "type" => "input"
+    )
+    .increment(input_tokens);
+    counter!(
+        "reasondb_llm_tokens_total",
+        "provider" => provider.to_string(),
+        "model" => model.to_string(),
+        "kind" => kind.to_string(),
+        "phase" => phase.to_string(),
+        "type" => "output"
+    )
+    .increment(output_tokens);
+}
+
+/// Record a call from a core `LlmCallRecord`.
+pub fn record_llm_call_record(rec: &reasondb_core::LlmCallRecord) {
+    record_llm_call(
+        &rec.provider,
+        &rec.model,
+        rec.kind.as_str(),
+        &rec.phase,
+        rec.duration_secs,
+        rec.usage.input_tokens,
+        rec.usage.output_tokens,
+    );
+}
+
+/// Record reranker cascade escalation (LLM verify was required).
+pub fn record_rerank_escalation(candidates: u64, escalated: u64) {
+    counter!("reasondb_rerank_candidates_total").increment(candidates);
+    counter!("reasondb_rerank_escalations_total").increment(escalated);
+    if candidates > 0 {
+        histogram!("reasondb_rerank_escalation_rate").record(escalated as f64 / candidates as f64);
+    }
 }
 
 /// Record ingestion metrics

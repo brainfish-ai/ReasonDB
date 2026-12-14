@@ -34,6 +34,39 @@ pub struct QueryTrace {
     pub beam_reasoning: BeamReasoningTrace,
     /// Final results returned to the caller
     pub final_results: Vec<FinalResultTrace>,
+    /// Aggregated LLM token usage for this query (input + output across all calls)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_usage: Option<LlmUsageTrace>,
+    /// Optional local cross-encoder rerank cascade stats
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerank_cascade: Option<RerankCascadeTrace>,
+}
+
+/// Token / cost totals captured for a query.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LlmUsageTrace {
+    pub calls: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+}
+
+/// Local reranker cascade observability.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RerankCascadeTrace {
+    /// Whether the cascade was enabled for this query
+    pub enabled: bool,
+    /// Candidates scored by the local reranker
+    pub candidates: usize,
+    /// Candidates that still required LLM verify (below confidence threshold)
+    pub escalated_to_llm: usize,
+    /// `escalated_to_llm / candidates` (0 when no candidates)
+    pub escalation_rate: f32,
+    /// Top rerank score observed
+    pub top_score: f32,
+    /// Configurable confidence threshold used
+    pub confidence_threshold: f32,
 }
 
 // ==================== Phase 0: Decomposition ====================
@@ -233,6 +266,18 @@ pub struct QueryTraceSummary {
     pub total_llm_calls: usize,
     /// Number of BM25 candidates in phase 1
     pub candidate_count: usize,
+    /// Total input tokens across LLM calls (0 if not recorded)
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// Total output tokens across LLM calls (0 if not recorded)
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// Optional estimated USD cost
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    /// Cascade escalation rate when reranker was used
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation_rate: Option<f32>,
 }
 
 impl From<QueryTrace> for QueryTraceSummary {
@@ -257,6 +302,10 @@ impl From<&QueryTrace> for QueryTraceSummary {
                 .unwrap_or(0),
             total_llm_calls: t.beam_reasoning.total_llm_calls + 1, // +1 for llm_ranking
             candidate_count: t.bm25_selection.total_candidates,
+            input_tokens: t.llm_usage.as_ref().map(|u| u.input_tokens).unwrap_or(0),
+            output_tokens: t.llm_usage.as_ref().map(|u| u.output_tokens).unwrap_or(0),
+            estimated_cost_usd: t.llm_usage.as_ref().and_then(|u| u.estimated_cost_usd),
+            escalation_rate: t.rerank_cascade.as_ref().map(|c| c.escalation_rate),
         }
     }
 }
@@ -323,6 +372,8 @@ mod tests {
                     path: vec![],
                 })
                 .collect(),
+            llm_usage: None,
+            rerank_cascade: None,
         }
     }
 

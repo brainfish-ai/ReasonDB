@@ -2,12 +2,14 @@
 //!
 //! This module defines the `ReasoningEngine` trait that abstracts LLM interactions.
 //! Supports multiple providers: OpenAI, Anthropic, Gemini, GLM (Zhipu AI),
-//! Kimi (Moonshot AI), and Ollama (local models).
+//! Kimi (Moonshot AI), Ollama (local models), Vertex, Bedrock, and Vercel AI Gateway.
 
 pub mod config;
+pub mod defaults;
 pub mod dynamic;
 pub mod mock;
 pub mod provider;
+pub mod usage;
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -524,6 +526,20 @@ pub trait ReasoningEngine: Send + Sync {
 
     /// Reset retrieval LLM health to healthy (e.g. after a successful test).
     fn mark_retrieval_healthy(&self) {}
+
+    /// Snapshot aggregated LLM token usage for the current job/query, if tracked.
+    fn usage_snapshot(&self) -> Option<usage::LlmUsageAggregate> {
+        None
+    }
+
+    /// Reset usage counters (call at the start of a query or ingest job).
+    fn usage_reset(&self) {}
+
+    /// Set the high-level phase label recorded on subsequent LLM calls.
+    fn usage_set_phase(&self, _phase: &str) {}
+
+    /// Attach a sink invoked after each LLM call (e.g. Prometheus).
+    fn usage_set_sink(&self, _sink: Option<usage::UsageSink>) {}
 }
 
 /// Configuration for the reasoning engine
@@ -552,9 +568,13 @@ impl Default for ReasoningConfig {
 
 // Re-export for convenience
 pub use config::{LlmModelConfig, LlmOptions, LlmSettings};
+pub use defaults::{GATEWAY_BASE_URL, LEGACY_OPENAI, LEGACY_OPENAI_GATEWAY};
 pub use dynamic::DynamicReasoner;
 pub use mock::MockReasoner;
 pub use provider::{LLMProvider, Reasoner};
+pub use usage::{
+    LlmCallKind, LlmCallRecord, LlmUsageAggregate, PriceTable, TokenUsage, UsageSink, UsageTracker,
+};
 
 #[cfg(test)]
 mod tests {

@@ -37,7 +37,7 @@ pub struct LlmOptions {
 /// Configuration for a single LLM model (provider + credentials + options)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmModelConfig {
-    /// Provider name: "openai", "anthropic", "gemini", "glm", "kimi", "ollama", "vertex", "bedrock"
+    /// Provider name: "openai", "anthropic", "gemini", "glm", "kimi", "ollama", "vertex", "bedrock", "gateway"
     pub provider: String,
     /// API key (not required for Ollama)
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -59,8 +59,7 @@ pub struct LlmModelConfig {
 impl LlmModelConfig {
     /// Convert this config into an `LLMProvider` enum variant.
     pub fn to_provider(&self) -> Result<LLMProvider> {
-        let model_or =
-            |default: &str| -> String { self.model.clone().unwrap_or_else(|| default.to_string()) };
+        use super::defaults::{self, model_or, GATEWAY_BASE_URL};
 
         match self.provider.to_lowercase().as_str() {
             "openai" => {
@@ -69,7 +68,7 @@ impl LlmModelConfig {
                 })?;
                 Ok(LLMProvider::OpenAI {
                     api_key: key,
-                    model: model_or("gpt-4o"),
+                    model: model_or(&self.model, defaults::OPENAI),
                 })
             }
             "anthropic" => {
@@ -78,7 +77,7 @@ impl LlmModelConfig {
                 })?;
                 Ok(LLMProvider::Anthropic {
                     api_key: key,
-                    model: model_or("claude-sonnet-4-6"),
+                    model: model_or(&self.model, defaults::ANTHROPIC),
                 })
             }
             "gemini" => {
@@ -87,7 +86,7 @@ impl LlmModelConfig {
                 })?;
                 Ok(LLMProvider::Gemini {
                     api_key: key,
-                    model: model_or("gemini-1.5-flash"),
+                    model: model_or(&self.model, defaults::GEMINI),
                 })
             }
             "glm" => {
@@ -96,7 +95,7 @@ impl LlmModelConfig {
                 })?;
                 Ok(LLMProvider::Glm {
                     api_key: key,
-                    model: model_or("glm-4-flash"),
+                    model: model_or(&self.model, defaults::GLM),
                 })
             }
             "kimi" => {
@@ -105,7 +104,7 @@ impl LlmModelConfig {
                 })?;
                 Ok(LLMProvider::Kimi {
                     api_key: key,
-                    model: model_or("moonshot-v1-8k"),
+                    model: model_or(&self.model, defaults::KIMI),
                 })
             }
             "ollama" => {
@@ -115,7 +114,7 @@ impl LlmModelConfig {
                     .unwrap_or_else(|| "http://localhost:11434/v1".to_string());
                 Ok(LLMProvider::Ollama {
                     base_url,
-                    model: model_or("llama3.3"),
+                    model: model_or(&self.model, defaults::OLLAMA),
                 })
             }
             "vertex" => {
@@ -128,7 +127,7 @@ impl LlmModelConfig {
                 Ok(LLMProvider::Vertex {
                     base_url,
                     api_key: key,
-                    model: model_or("gemini-2.0-flash-001"),
+                    model: model_or(&self.model, defaults::VERTEX),
                 })
             }
             "bedrock" => {
@@ -141,11 +140,33 @@ impl LlmModelConfig {
                     })?;
                 Ok(LLMProvider::Bedrock {
                     region,
-                    model: model_or("anthropic.claude-3-sonnet-20240229-v1:0"),
+                    model: model_or(&self.model, defaults::BEDROCK),
+                })
+            }
+            "gateway" | "vercel" | "ai-gateway" | "vercel-ai-gateway" => {
+                let key = self
+                    .api_key
+                    .clone()
+                    .or_else(|| std::env::var("AI_GATEWAY_API_KEY").ok())
+                    .or_else(|| std::env::var("VERCEL_TEAM_TOKEN").ok())
+                    .ok_or_else(|| {
+                        ReasonError::Config(
+                            "Vercel AI Gateway requires an API key (config api_key, AI_GATEWAY_API_KEY, or VERCEL_TEAM_TOKEN)"
+                                .into(),
+                        )
+                    })?;
+                let base_url = self
+                    .base_url
+                    .clone()
+                    .unwrap_or_else(|| GATEWAY_BASE_URL.to_string());
+                Ok(LLMProvider::Gateway {
+                    base_url,
+                    api_key: key,
+                    model: model_or(&self.model, defaults::GATEWAY),
                 })
             }
             other => Err(ReasonError::Config(format!(
-                "Unknown LLM provider: '{}'. Supported: openai, anthropic, gemini, glm, kimi, ollama, vertex, bedrock",
+                "Unknown LLM provider: '{}'. Supported: openai, anthropic, gemini, glm, kimi, ollama, vertex, bedrock, gateway",
                 other
             ))),
         }
@@ -243,6 +264,18 @@ impl From<&LLMProvider> for LlmModelConfig {
                 region: Some(region.clone()),
                 options: LlmOptions::default(),
             },
+            LLMProvider::Gateway {
+                base_url,
+                api_key,
+                model,
+            } => Self {
+                provider: "gateway".into(),
+                api_key: Some(api_key.clone()),
+                model: Some(model.clone()),
+                base_url: Some(base_url.clone()),
+                region: None,
+                options: LlmOptions::default(),
+            },
         }
     }
 }
@@ -301,11 +334,42 @@ mod tests {
         let config = LlmModelConfig::from(&provider);
         assert_eq!(config.provider, "openai");
         assert_eq!(config.api_key.as_deref(), Some("sk-test-key"));
-        assert_eq!(config.model.as_deref(), Some("gpt-4o"));
+        assert_eq!(
+            config.model.as_deref(),
+            Some(super::super::defaults::OPENAI)
+        );
 
         let back = config.to_provider().unwrap();
         assert_eq!(back.provider_name(), "openai");
-        assert_eq!(back.model(), "gpt-4o");
+        assert_eq!(back.model(), super::super::defaults::OPENAI);
+    }
+
+    #[test]
+    fn test_default_model_when_none() {
+        let config = LlmModelConfig {
+            provider: "openai".into(),
+            api_key: Some("sk-test".into()),
+            model: None,
+            base_url: None,
+            region: None,
+            options: LlmOptions::default(),
+        };
+        let p = config.to_provider().unwrap();
+        assert_eq!(p.model(), super::super::defaults::OPENAI);
+    }
+
+    #[test]
+    fn test_round_trip_gateway() {
+        let provider = LLMProvider::gateway("gw-key");
+        let config = LlmModelConfig::from(&provider);
+        assert_eq!(config.provider, "gateway");
+        assert_eq!(
+            config.base_url.as_deref(),
+            Some(super::super::defaults::GATEWAY_BASE_URL)
+        );
+        let back = config.to_provider().unwrap();
+        assert_eq!(back.provider_name(), "gateway");
+        assert_eq!(back.model(), super::super::defaults::GATEWAY);
     }
 
     #[test]
@@ -328,12 +392,15 @@ mod tests {
         let provider = LLMProvider::vertex(
             "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/openapi",
             "test-token",
-            "gemini-2.0-flash-001",
+            super::super::defaults::VERTEX,
         );
         let config = LlmModelConfig::from(&provider);
         assert_eq!(config.provider, "vertex");
         assert_eq!(config.api_key.as_deref(), Some("test-token"));
-        assert_eq!(config.model.as_deref(), Some("gemini-2.0-flash-001"));
+        assert_eq!(
+            config.model.as_deref(),
+            Some(super::super::defaults::VERTEX)
+        );
         assert!(config
             .base_url
             .as_deref()
@@ -342,25 +409,25 @@ mod tests {
 
         let back = config.to_provider().unwrap();
         assert_eq!(back.provider_name(), "vertex");
-        assert_eq!(back.model(), "gemini-2.0-flash-001");
+        assert_eq!(back.model(), super::super::defaults::VERTEX);
     }
 
     #[test]
     fn test_round_trip_bedrock() {
-        let provider = LLMProvider::bedrock("us-east-1", "anthropic.claude-3-sonnet-20240229-v1:0");
+        let provider = LLMProvider::bedrock("us-east-1", super::super::defaults::BEDROCK);
         let config = LlmModelConfig::from(&provider);
         assert_eq!(config.provider, "bedrock");
         assert!(config.api_key.is_none());
         assert_eq!(config.region.as_deref(), Some("us-east-1"));
         assert_eq!(
             config.model.as_deref(),
-            Some("anthropic.claude-3-sonnet-20240229-v1:0")
+            Some(super::super::defaults::BEDROCK)
         );
 
         // to_provider needs region (from config or AWS_REGION); set it in config
         let back = config.to_provider().unwrap();
         assert_eq!(back.provider_name(), "bedrock");
-        assert_eq!(back.model(), "anthropic.claude-3-sonnet-20240229-v1:0");
+        assert_eq!(back.model(), super::super::defaults::BEDROCK);
     }
 
     #[test]

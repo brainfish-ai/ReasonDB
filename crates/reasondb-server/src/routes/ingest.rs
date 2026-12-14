@@ -109,9 +109,9 @@ pub struct IngestTextBody {
     #[serde(default)]
     #[schema(example = json!({"contract_type": "nda", "value_usd": 50000}))]
     pub metadata: Option<std::collections::HashMap<String, serde_json::Value>>,
-    /// Chunking strategy: "agentic" (default) or "markdown_aware"
+    /// Chunking strategy: "markdown_aware" (default) or "agentic"
     #[serde(default)]
-    #[schema(example = "agentic")]
+    #[schema(example = "markdown_aware")]
     pub chunk_strategy: Option<String>,
 }
 
@@ -138,9 +138,9 @@ pub struct IngestUrlBody {
     /// Whether to generate LLM summaries (default: true)
     #[serde(default)]
     pub generate_summaries: Option<bool>,
-    /// Chunking strategy: "agentic" (default) or "markdown_aware"
+    /// Chunking strategy: "markdown_aware" (default) or "agentic"
     #[serde(default)]
-    #[schema(example = "agentic")]
+    #[schema(example = "markdown_aware")]
     pub chunk_strategy: Option<String>,
 }
 
@@ -399,9 +399,9 @@ pub struct BatchIngestItem {
     /// Custom metadata (key-value pairs)
     #[serde(default)]
     pub metadata: Option<std::collections::HashMap<String, serde_json::Value>>,
-    /// Chunking strategy: "agentic" (default) or "markdown_aware"
+    /// Chunking strategy: "markdown_aware" (default) or "agentic"
     #[serde(default)]
-    #[schema(example = "agentic")]
+    #[schema(example = "markdown_aware")]
     pub chunk_strategy: Option<String>,
 }
 

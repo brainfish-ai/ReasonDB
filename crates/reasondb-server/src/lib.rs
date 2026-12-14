@@ -254,7 +254,7 @@ pub async fn run_server() -> anyhow::Result<()> {
         enable_cors: true,
         generate_summaries: true,
         chunk_strategy: std::env::var("REASONDB_CHUNK_STRATEGY")
-            .unwrap_or_else(|_| "agentic".to_string()),
+            .unwrap_or_else(|_| "markdown_aware".to_string()),
         auth: auth_config,
         rate_limit: rate_limit_config,
         cluster: cluster_config,
@@ -318,7 +318,7 @@ pub async fn run_server() -> anyhow::Result<()> {
             let placeholder = LlmModelConfig {
                 provider: "openai".into(),
                 api_key: Some("unconfigured".into()),
-                model: Some("gpt-4o-mini".into()),
+                model: Some(reasondb_core::llm::defaults::OPENAI.into()),
                 base_url: None,
                 region: None,
                 options: LlmOptions::default(),
@@ -330,6 +330,11 @@ pub async fn run_server() -> anyhow::Result<()> {
             DynamicReasoner::from_settings(&placeholder_settings)?
         }
     };
+
+    // Wire token metrics into Prometheus /metrics.
+    dynamic_reasoner.usage_set_sink(Some(std::sync::Arc::new(|rec| {
+        crate::metrics::record_llm_call_record(rec);
+    })));
 
     let (app_state, job_rx) =
         AppState::new(store, text_index, dynamic_reasoner, api_key_store, config);
@@ -406,29 +411,61 @@ fn llm_settings_from_env() -> anyhow::Result<LlmSettings> {
         "ollama",
         "vertex",
         "bedrock",
+        "gateway",
+        "vercel",
+        "ai-gateway",
+        "vercel-ai-gateway",
     ];
     if !supported.contains(&provider_name.as_str()) {
         anyhow::bail!(
-            "Unknown LLM provider '{}'. Supported: {}",
-            provider_name,
-            supported.join(", ")
+            "Unknown LLM provider '{}'. Supported: openai, anthropic, gemini, glm, kimi, ollama, vertex, bedrock, gateway",
+            provider_name
         );
     }
 
     let api_key = std::env::var("REASONDB_LLM_API_KEY")
         .ok()
-        .filter(|k| !k.is_empty());
+        .filter(|k| !k.is_empty())
+        .or_else(|| {
+            if matches!(
+                provider_name.as_str(),
+                "gateway" | "vercel" | "ai-gateway" | "vercel-ai-gateway"
+            ) {
+                std::env::var("AI_GATEWAY_API_KEY")
+                    .ok()
+                    .filter(|k| !k.is_empty())
+                    .or_else(|| {
+                        std::env::var("VERCEL_TEAM_TOKEN")
+                            .ok()
+                            .filter(|k| !k.is_empty())
+                    })
+            } else {
+                None
+            }
+        });
     let model = std::env::var("REASONDB_MODEL")
         .ok()
         .filter(|m| !m.is_empty());
+
+    let base_url = std::env::var("REASONDB_LLM_BASE_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            if matches!(
+                provider_name.as_str(),
+                "gateway" | "vercel" | "ai-gateway" | "vercel-ai-gateway"
+            ) {
+                Some(reasondb_core::GATEWAY_BASE_URL.to_string())
+            } else {
+                None
+            }
+        });
 
     let base_config = LlmModelConfig {
         provider: provider_name,
         api_key,
         model,
-        base_url: std::env::var("REASONDB_LLM_BASE_URL")
-            .ok()
-            .filter(|u| !u.is_empty()),
+        base_url,
         region: std::env::var("AWS_REGION")
             .ok()
             .or_else(|| std::env::var("REASONDB_LLM_REGION").ok()),

@@ -289,6 +289,7 @@ fn bench_tree_traversal(c: &mut Criterion) {
             min_confidence: 0.2,
             parallel_branches: true,
             include_path: true,
+            ..Default::default()
         },
     );
 
@@ -317,6 +318,49 @@ fn bench_tree_traversal(c: &mut Criterion) {
     group.finish();
 }
 
+#[cfg(feature = "reranker")]
+fn bench_rerank_60_candidates(c: &mut Criterion) {
+    use reasondb_core::{shared_reranker, RerankCandidate};
+
+    let reranker = shared_reranker();
+    let query = "waiting period for income protection disability benefits";
+    let candidates: Vec<RerankCandidate> = (0..60)
+        .map(|i| RerankCandidate {
+            id: format!("n{i}"),
+            text: format!(
+                "Section {i}: insurance policy language about waiting periods, \
+                 income protection, total and permanent disability, exclusions, \
+                 premium rates, and claim procedures. Token {i}."
+            ),
+        })
+        .collect();
+    // Warm-up / force model load outside the timed loop.
+    let _ = reranker.score(query, &candidates);
+
+    let mut group = c.benchmark_group("rerank_cpu");
+    group.warm_up_time(Duration::from_secs(1));
+    group.measurement_time(Duration::from_secs(8));
+    group.sample_size(20);
+    group.throughput(Throughput::Elements(60));
+    group.bench_function("score_60_candidates", |b| {
+        b.iter(|| {
+            let scores = reranker.score(black_box(query), black_box(&candidates));
+            black_box(scores);
+        })
+    });
+    group.finish();
+}
+
+#[cfg(feature = "reranker")]
+criterion_group!(
+    benches,
+    bench_redb_node_ops,
+    bench_tantivy_search,
+    bench_tree_traversal,
+    bench_rerank_60_candidates
+);
+
+#[cfg(not(feature = "reranker"))]
 criterion_group!(
     benches,
     bench_redb_node_ops,

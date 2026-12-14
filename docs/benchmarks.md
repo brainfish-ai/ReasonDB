@@ -2,7 +2,39 @@
 
 Reproducible local benchmarks for core storage, search, ingest, tree traversal, and the live HTTP API. **No paid LLM API keys are required** for the default suite. Traversal benches use `MockReasoner`; HTTP ingest uses `generate_summaries: false` and `chunk_strategy: markdown_aware`.
 
-## Quick start
+Optional live LLM quality/cost runs use the Vercel AI Gateway matrix (`scripts/bench_llm_gateway.sh`) and write under `benches/results/RESULTS-llm-gateway-*.md`. Costs below are Gateway **list prices** (no cache discount). Pass rate is the harness term-match bar, not a human judgment.
+
+## Latest conclusions (2026-12-14)
+
+Insurance corpus: 4 policy documents → **1,927** summarized nodes; **12** REASON cases.
+
+| Finding | Detail |
+|---|---|
+| **Default model** | `openai/gpt-6-luna` matches `openai/gpt-4o` at **11/12** with cascade off |
+| **Query cost** | luna **$0.0206** vs gpt-4o **$0.3150** (~15× cheaper); p50 **4.50 s** vs **0.94 s** |
+| **Ingest cost** | luna **~$0.24** vs gpt-4o **~$2.98** for 1,927 nodes (~12× cheaper) |
+| **Cascade** | Optional, **off by default**. Calibrated `bge-reranker-v2-m3` @ threshold **6.5** does **not** beat cascade-off on CPU (escalation ~50–73%, p50 ~10 s; gpt-4o cascade-on costs more than off) |
+| **Local reranker footprint** | v2-m3 INT8 ~571 MB download; ~1.46 GB RSS after score; p50 **637.9 ms** for 60 candidates |
+
+Primary sources: `benches/results/RESULTS-llm-gateway-20261213T233921Z.md`, `…T232930Z.md`, `…T222359Z.md`, `RERANK-calibration-v2m3.md`, `RESULTS-rerank-cpu-probe.md`.
+
+### Calibrated cascade (v2-m3 @ 6.5)
+
+Reranker scores are **raw logits**. Threshold **0.55** (kept for `bge-reranker-base`) is far too low for v2-m3 (batch tops roughly −1.1…8.2). Calibration on 12 always-escalate queries (`REASONDB_RERANK_THRESHOLD=1000`, gpt-6-luna verifier) logged 548 candidates / 30 batches: candidate AUC **0.65**; **6.5** escalates ~40% of candidates. Full dump: `benches/results/RERANK-calibration-v2m3.md`. Helpers: `scripts/rerank_calibration/`.
+
+| Model | Setup | Pass | LLM calls | Query cost | p50 | Escalation |
+|---|---|---|---|---|---|---|
+| gpt-6-luna | cascade off | 11/12 | 44 | $0.0206 | 4.50 s | n/a |
+| gpt-4o | cascade off | 11/12 | 44 | $0.3150 | 0.94 s | n/a |
+| gpt-6-luna | v2-m3 @ 6.5, run B | 11/12 | 34 | $0.0157 | 10.24 s | 73.1% |
+| gpt-4o | v2-m3 @ 6.5 | 11/12 | 49 | $0.3789 | 9.82 s | 50.6% |
+| gpt-6-luna | v2-m3 @ 6.5, run A | 10/12 | 31 | $0.0129 | 10.18 s | 59.6% |
+
+Per-model defaults: **6.5** for `bge-reranker-v2-m3`, **0.55** for `bge-reranker-base` (`REASONDB_RERANK_THRESHOLD` overrides). Caveat: calibrated on one corpus; treat 6.5 as a starting point. Re-calibrate with `RUST_LOG=reasondb_core::engine=debug`.
+
+Why cascade does not win here: escalation returns to base-reranker levels, every cascade-on cell is slower on CPU-only hardware, and accepting nodes by raw logit ≥ `min_confidence` (0.3) over-accepts vs the LLM. A second accept threshold (or probability calibration) is future work.
+
+## Quick start (non-LLM)
 
 ```bash
 # Build release binaries (override sccache if it is not installed)
@@ -24,7 +56,13 @@ REASONDB_RATE_LIMIT_BURST=10000 \
 
 Results are written under `benches/results/RESULTS-<timestamp>.md`.
 
-## What is measured
+```bash
+make bench          # criterion only
+make bench-http     # HTTP only (expects server on :4444)
+make bench-all      # scripts/run_benchmarks.sh
+```
+
+### What is measured
 
 | Workload | Harness | Notes |
 |---|---|---|
@@ -34,7 +72,7 @@ Results are written under `benches/results/RESULTS-<timestamp>.md`.
 | Markdown-aware chunking + ingest-and-store | Criterion (`reasondb-ingest`) | `IngestPipeline::without_llm()` |
 | Live HTTP endpoint latency / QPS | `reasondb-bench-http` (Rust) | Health, tables, docs, tree, RQL `SEARCH`, relations, backup, export |
 
-## Individual commands
+### Individual commands
 
 ```bash
 # Core microbenchmarks
@@ -50,52 +88,70 @@ RUSTC_WRAPPER="" cargo run --release -p reasondb-bench --bin reasondb-bench-http
   --markdown-out benches/results/http.md
 ```
 
-Criterion also writes HTML reports under `target/criterion/*/report/index.html`.
+Criterion also writes HTML reports under `target/criterion/*/report/index.html`. Prefer the **middle** estimate across same-machine before/after runs; absolute numbers vary with CPU and disk.
 
-## Interpreting output
+### HTTP harness notes
 
-### Criterion
+`reasondb-bench-http` prints `p50_ms`, `p95_ms`, `p99_ms`, `mean_ms`, and `qps`. `ok/fail` must be all ok for a clean run. Export paths are sandboxed to the server data directory. Backup verification requires the checksum fix for multi-document snapshots.
 
-Each benchmark prints a confidence interval for wall time, e.g.:
-
-```text
-tantivy_search/search_mixed_qps_proxy
-                        time:   [12.3 µs 12.5 µs 12.8 µs]
-```
-
-- Prefer comparing the **middle** estimate across machines/commits.
-- Throughput lines (`elem/s` or `bytes/s`) are Criterion’s derived rates for that benchmark’s configured element/byte count.
-- Absolute numbers vary with CPU governor, noisy neighbors, and disk; treat same-machine before/after as the primary signal.
-
-Approximate QPS for a search bench:
-
-\[
-\mathrm{QPS} \approx \frac{1}{\mathrm{mean\ latency\ (seconds)}}
-\]
-
-### HTTP harness
-
-`reasondb-bench-http` prints a table with `p50_ms`, `p95_ms`, `p99_ms`, `mean_ms`, and `qps` (successful requests / total measured seconds for that endpoint loop). `ok/fail` must be all ok for a clean run.
-
-Export paths are sandboxed to the server data directory (relative paths like `export.json`). Backup verification requires the checksum fix for multi-document snapshots.
-
-## Optional live LLM quality benchmark
-
-The insurance RAG harness is also Rust:
+## Live LLM quality / cost
 
 ```bash
 RUSTC_WRAPPER="" cargo run --release -p reasondb-bench --bin reasondb-bench-insurance -- \
   --base-url http://127.0.0.1:4444 \
   --table aia_insurance \
-  --table-id tbl_93301215
+  --table-id tbl_93301215 \
+  --case-limit 12 \
+  --json-out benches/results/insurance.json
 ```
 
-This measures **REASON** quality/latency and **does** require a configured LLM provider. Do not claim those numbers were collected unless `REASONDB_LLM_API_KEY` (or equivalent) was present for the run.
+Requires a configured LLM provider (`AI_GATEWAY_API_KEY` / `REASONDB_LLM_API_KEY`).
 
-## Makefile helpers
+### Vercel AI Gateway matrix
 
 ```bash
-make bench          # criterion only
-make bench-http     # HTTP only (expects server on :4444)
-make bench-all      # scripts/run_benchmarks.sh
+export AI_GATEWAY_API_KEY=...
+# Optional: CASE_LIMIT=3 SPEND_CAP_USD=2.00 GATEWAY_MODEL_NEW=openai/gpt-6-luna
+./scripts/bench_llm_gateway.sh
 ```
+
+Compares `openai/gpt-4o` vs `openai/gpt-6-luna` with cascade on/off; writes `benches/results/RESULTS-llm-gateway-<timestamp>.md`.
+
+Script notes:
+
+- Creates the table via API, ingests `tutorials/data/insurance/*.txt` with `generate_summaries=true` and `markdown_aware`, then runs 12 REASON cases (`--skip-xref`; `SKIP_XREF=0` adds the cross-reference suite). Fresh server/DB per cell unless ingest cache is reused.
+- Token counts from `/metrics`, priced at Gateway list prices. `SPEND_CAP_USD` is cumulative. When caching an ingest DB, metrics are snapshotted **before** the server restart that resets counters.
+- `CELLS="new:true old:true"` runs a subset; `PRIOR_CELLS` merges earlier cell files into the summary.
+- Cascade cells need `WITH_RERANKER=1` (`--features reranker`; OpenSSL headers or `OPENSSL_DIR`). Default local model: **bge-reranker-v2-m3 INT8** (~571 MB; or `REASONDB_RERANK_MODEL=bge-reranker-base` ~279 MB). Budget under ~2 GB RSS for the shared process-wide model.
+
+## Historical runs (2026-12-14)
+
+Organised oldest → newest. Prefer the [Latest conclusions](#latest-conclusions-2026-12-14) table for production estimates.
+
+### 1. Cascade-off + `bge-reranker-base` @ 0.55
+
+File: `benches/results/RESULTS-llm-gateway-20261213T222359Z.md`.
+
+| Model | Cascade | Pass | LLM calls | Query cost | p50 | Escalation |
+|---|---|---|---|---|---|---|
+| openai/gpt-4o | off | 11/12 | 44 | $0.3150 | 0.94 s | n/a |
+| openai/gpt-6-luna | off | 11/12 | 44 | $0.0206 | 4.50 s | n/a |
+| openai/gpt-6-luna | on (base @ 0.55) | 11/12 | 31 | $0.0132 | 9.59 s | 58.8% |
+| openai/gpt-4o | on (base @ 0.55) | 11/12 | 32 | $0.2205 | 6.33 s | 70.2% |
+
+Ingest: ~$2.98 (gpt-4o) / ~$0.24 (luna) for 1,927 nodes. Cascade cut query LLM calls ~30% vs off for the **base** reranker, at higher CPU latency. Cascade cells used a process-wide shared reranker (not per-query reload).
+
+### 2. v2-m3 INT8 @ threshold 0.55 (miscalibrated)
+
+File: `benches/results/RESULTS-llm-gateway-20261213T225506Z.md` (cascade-on only; cascade-off rows merged from prior via `PRIOR_CELLS`).
+
+With v2-m3 logits and threshold **0.55**, almost every candidate cleared the bar → artificial near-zero escalation (luna 0.7%, gpt-4o 3.3%). **Do not use these cascade-on costs** as a production estimate. Cascade-off rows in that file remain valid.
+
+### 3. Calibrated v2-m3 @ 6.5
+
+Files: `RESULTS-llm-gateway-20261213T232930Z.md` (luna run A + gpt-4o), `RESULTS-llm-gateway-20261213T233921Z.md` (luna run B + gpt-4o). See the summary table under [Latest conclusions](#latest-conclusions-2026-12-14).
+
+- **Case #5** (hazardous occupation / extreme sport) still fails the term-match bar on calibrated runs.
+- **Case #9** (pre-existing mental health) passes on calibrated runs (was weak on gpt-4o at 0.55).
+- One-case swings (e.g. luna run A vs B on case #11) are run-to-run noise.
+- Luna often escalates more than gpt-4o because its ingest summaries score lower under the same threshold.

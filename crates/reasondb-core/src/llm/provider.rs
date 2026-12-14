@@ -1,17 +1,21 @@
 //! Multi-provider LLM implementation
 //!
 //! This module provides a unified interface to multiple LLM providers:
-//! - OpenAI (GPT-4o, GPT-4o-mini, etc.)
-//! - Anthropic (Claude 3.5 Sonnet, Claude 3 Haiku, etc.)
+//! - OpenAI (GPT-6 Luna, etc.)
+//! - Anthropic (Claude Sonnet / Haiku 5.5, etc.)
 //! - Google Gemini
-//! - GLM (Zhipu AI — GLM-4, GLM-4-Flash, etc.)
-//! - Kimi (Moonshot AI — moonshot-v1-8k, moonshot-v1-128k, etc.)
+//! - GLM (Zhipu AI)
+//! - Kimi (Moonshot AI)
 //! - Ollama (local models — Llama, Qwen, Mistral, etc.)
 //! - Google Vertex AI (Gemini via OpenAI-compatible endpoint)
 //! - AWS Bedrock (Claude, etc. via Converse API)
+//! - Vercel AI Gateway (OpenAI-compatible multi-provider proxy)
 //!
 //! Uses rig-core 0.47 `CompletionRequest` + `Model::call` with optional
 //! `output_schema` (schemars) for structured JSON extraction.
+//! Default model IDs live in [`super::defaults`].
+
+use std::time::Instant;
 
 use async_trait::async_trait;
 use reqwest::Client as ReqwestClient;
@@ -21,6 +25,8 @@ use rig::providers::openai::{OpenAI, OpenAIConfig};
 use serde::Serialize;
 use tracing::{debug, error, info, warn};
 
+use super::defaults::{self, GATEWAY_BASE_URL};
+use super::usage::{parse_openai_compatible_usage, LlmCallKind, TokenUsage, UsageTracker};
 use super::{
     BatchSummaryResult, ChunkGroup, ChunkGroupResult, DecomposedQueryResult, DocumentRanking,
     DocumentRankings, DocumentSummary, DomainVocabResult, NodeSummary, ReasoningConfig,
@@ -161,38 +167,44 @@ pub enum LLMProvider {
     },
     /// AWS Bedrock (Converse API; uses default credential chain)
     Bedrock { region: String, model: String },
+    /// Vercel AI Gateway (OpenAI-compatible; model ids like `openai/gpt-6-luna`)
+    Gateway {
+        base_url: String,
+        api_key: String,
+        model: String,
+    },
 }
 
 impl LLMProvider {
-    /// Create an OpenAI provider with GPT-4o-mini (fast, cheap)
+    /// Create an OpenAI provider with the cheap capable default (`gpt-6-luna`).
     pub fn openai_mini(api_key: impl Into<String>) -> Self {
         Self::OpenAI {
             api_key: api_key.into(),
-            model: "gpt-4o-mini".to_string(),
+            model: defaults::OPENAI.to_string(),
         }
     }
 
-    /// Create an OpenAI provider with GPT-4o (powerful)
+    /// Create an OpenAI provider with the default model.
     pub fn openai(api_key: impl Into<String>) -> Self {
         Self::OpenAI {
             api_key: api_key.into(),
-            model: "gpt-4o".to_string(),
+            model: defaults::OPENAI.to_string(),
         }
     }
 
-    /// Create an Anthropic provider with Claude 4.5 Sonnet (powerful reasoning)
+    /// Create an Anthropic provider with Claude Sonnet 5.5.
     pub fn claude_sonnet(api_key: impl Into<String>) -> Self {
         Self::Anthropic {
             api_key: api_key.into(),
-            model: "claude-sonnet-4-5-20250929".to_string(),
+            model: defaults::ANTHROPIC.to_string(),
         }
     }
 
-    /// Create an Anthropic provider with Claude 4.5 Haiku (fast, cost-effective)
+    /// Create an Anthropic provider with Claude Haiku 5.5 (fast, cost-effective).
     pub fn claude_haiku(api_key: impl Into<String>) -> Self {
         Self::Anthropic {
             api_key: api_key.into(),
-            model: "claude-haiku-4-5-20250929".to_string(),
+            model: defaults::ANTHROPIC_HAIKU.to_string(),
         }
     }
 
@@ -204,51 +216,69 @@ impl LLMProvider {
         }
     }
 
-    /// Create a Gemini provider with Gemini 1.5 Flash
+    /// Create a Gemini provider with the current cheap Flash default.
     pub fn gemini(api_key: impl Into<String>) -> Self {
         Self::Gemini {
             api_key: api_key.into(),
-            model: "gemini-2.5-flash".to_string(),
+            model: defaults::GEMINI.to_string(),
         }
     }
 
-    /// Create a Gemini provider with Gemini 1.5 Pro
+    /// Create a Gemini provider with a stronger Flash/pro-tier default.
     pub fn gemini_pro(api_key: impl Into<String>) -> Self {
         Self::Gemini {
             api_key: api_key.into(),
-            model: "gemini-2.5-pro".to_string(),
+            model: defaults::GEMINI_PRO.to_string(),
         }
     }
 
-    /// Create a GLM provider with GLM-4-Flash (fast, cost-effective)
+    /// Create a GLM provider with the current cheap Flash default.
     pub fn glm(api_key: impl Into<String>) -> Self {
         Self::Glm {
             api_key: api_key.into(),
-            model: "glm-4-flash".to_string(),
+            model: defaults::GLM.to_string(),
         }
     }
 
-    /// Create a GLM provider with GLM-4-Plus (powerful)
+    /// Create a GLM provider with a stronger Flash default.
     pub fn glm_plus(api_key: impl Into<String>) -> Self {
         Self::Glm {
             api_key: api_key.into(),
-            model: "glm-4-plus".to_string(),
+            model: defaults::GLM_PLUS.to_string(),
         }
     }
 
-    /// Create a Kimi provider with moonshot-v1-8k
+    /// Create a Kimi provider with the current default.
     pub fn kimi(api_key: impl Into<String>) -> Self {
         Self::Kimi {
             api_key: api_key.into(),
-            model: "moonshot-v1-8k".to_string(),
+            model: defaults::KIMI.to_string(),
         }
     }
 
-    /// Create a Kimi provider with moonshot-v1-128k (long context)
+    /// Create a Kimi provider with the long-context / flagship helper default.
     pub fn kimi_long(api_key: impl Into<String>) -> Self {
         Self::Kimi {
             api_key: api_key.into(),
-            model: "moonshot-v1-128k".to_string(),
+            model: defaults::KIMI_LONG.to_string(),
+        }
+    }
+
+    /// Create a Vercel AI Gateway provider (reads nothing from env; pass the key).
+    pub fn gateway(api_key: impl Into<String>) -> Self {
+        Self::Gateway {
+            base_url: GATEWAY_BASE_URL.to_string(),
+            api_key: api_key.into(),
+            model: defaults::GATEWAY.to_string(),
+        }
+    }
+
+    /// Create a Vercel AI Gateway provider with a custom model id (e.g. `openai/gpt-4o`).
+    pub fn gateway_model(api_key: impl Into<String>, model: impl Into<String>) -> Self {
+        Self::Gateway {
+            base_url: GATEWAY_BASE_URL.to_string(),
+            api_key: api_key.into(),
+            model: model.into(),
         }
     }
 
@@ -300,10 +330,11 @@ impl LLMProvider {
             Self::Ollama { .. } => "ollama",
             Self::Vertex { .. } => "vertex",
             Self::Bedrock { .. } => "bedrock",
+            Self::Gateway { .. } => "gateway",
         }
     }
 
-    /// The model identifier (e.g. "gpt-4o", "claude-sonnet-4-5-20250929")
+    /// The model identifier (e.g. "gpt-6-luna", "claude-sonnet-5-5")
     pub fn model(&self) -> &str {
         match self {
             Self::OpenAI { model, .. }
@@ -313,7 +344,8 @@ impl LLMProvider {
             | Self::Kimi { model, .. }
             | Self::Ollama { model, .. }
             | Self::Vertex { model, .. }
-            | Self::Bedrock { model, .. } => model,
+            | Self::Bedrock { model, .. }
+            | Self::Gateway { model, .. } => model,
         }
     }
 }
@@ -341,6 +373,7 @@ pub struct Reasoner {
     provider: LLMProvider,
     config: ReasoningConfig,
     options: super::config::LlmOptions,
+    usage: UsageTracker,
 }
 
 impl Reasoner {
@@ -350,6 +383,7 @@ impl Reasoner {
             provider,
             config: ReasoningConfig::default(),
             options: super::config::LlmOptions::default(),
+            usage: UsageTracker::new(),
         }
     }
 
@@ -363,6 +397,27 @@ impl Reasoner {
     pub fn with_options(mut self, options: super::config::LlmOptions) -> Self {
         self.options = options;
         self
+    }
+
+    /// Shared usage tracker (tokens / optional cost).
+    pub fn usage_tracker(&self) -> &UsageTracker {
+        &self.usage
+    }
+
+    /// Replace the usage tracker (e.g. to share one across ingestion + retrieval).
+    pub fn with_usage_tracker(mut self, usage: UsageTracker) -> Self {
+        self.usage = usage;
+        self
+    }
+
+    fn record_usage(&self, kind: LlmCallKind, usage: TokenUsage, duration_secs: f64) {
+        self.usage.record(
+            self.provider.provider_name(),
+            self.provider.model(),
+            kind,
+            usage,
+            duration_secs,
+        );
     }
 
     /// Build `additional_params` JSON from options (top_p, penalties).
@@ -430,6 +485,7 @@ impl Reasoner {
             provider: self.provider.clone(),
             config: self.config.clone(),
             options: opts_override,
+            usage: self.usage.clone(),
         };
         overridden.extract::<T>(prompt).await
     }
@@ -454,7 +510,13 @@ impl Reasoner {
                 let client = OpenAI::new(api_key);
                 let req = self.completion_request(prompt, default_preamble, 4096, Some(schema));
                 let text = self
-                    .call_chat_text(&client, model, req, "OpenAI extraction")
+                    .call_chat_text(
+                        &client,
+                        model,
+                        req,
+                        "OpenAI extraction",
+                        LlmCallKind::Extract,
+                    )
                     .await?;
                 Self::parse_structured_json(&text)
             }
@@ -475,7 +537,9 @@ impl Reasoner {
                     4096,
                     Some(schema),
                 );
-                let response = self.call_anthropic_text(&client, model, req).await?;
+                let response = self
+                    .call_anthropic_text(&client, model, req, LlmCallKind::Extract)
+                    .await?;
                 debug!(
                     response_len = response.len(),
                     "Anthropic raw response (first 500 chars): {}",
@@ -565,6 +629,11 @@ impl Reasoner {
                     total_tokens,
                     "Gemini extraction response"
                 );
+                self.record_usage(
+                    LlmCallKind::Extract,
+                    TokenUsage::new(prompt_tokens, candidates_tokens),
+                    0.0,
+                );
                 if finish_reason == "MAX_TOKENS" {
                     warn!(
                         prompt_tokens,
@@ -595,7 +664,7 @@ impl Reasoner {
                     Self::openai_compatible_client(api_key, "https://open.bigmodel.cn/api/paas/v4");
                 let req = self.completion_request(prompt, default_preamble, 4096, Some(schema));
                 let text = self
-                    .call_chat_text(&client, model, req, "GLM extraction")
+                    .call_chat_text(&client, model, req, "GLM extraction", LlmCallKind::Extract)
                     .await?;
                 Self::parse_structured_json(&text)
             }
@@ -604,7 +673,7 @@ impl Reasoner {
                 let kimi_preamble = "You are a structured data extraction assistant. Extract the requested information accurately.";
                 let req = self.completion_request(prompt, kimi_preamble, 4096, Some(schema));
                 let text = self
-                    .call_chat_text(&client, model, req, "Kimi extraction")
+                    .call_chat_text(&client, model, req, "Kimi extraction", LlmCallKind::Extract)
                     .await?;
                 Self::parse_structured_json(&text)
             }
@@ -612,7 +681,13 @@ impl Reasoner {
                 let client = Self::openai_compatible_client("ollama", base_url);
                 let req = self.completion_request(prompt, default_preamble, 4096, Some(schema));
                 let text = self
-                    .call_chat_text(&client, model, req, "Ollama extraction")
+                    .call_chat_text(
+                        &client,
+                        model,
+                        req,
+                        "Ollama extraction",
+                        LlmCallKind::Extract,
+                    )
                     .await?;
                 Self::parse_structured_json(&text)
             }
@@ -624,7 +699,32 @@ impl Reasoner {
                 let client = Self::openai_compatible_client(api_key, base_url);
                 let req = self.completion_request(prompt, default_preamble, 4096, Some(schema));
                 let text = self
-                    .call_chat_text(&client, model, req, "Vertex extraction")
+                    .call_chat_text(
+                        &client,
+                        model,
+                        req,
+                        "Vertex extraction",
+                        LlmCallKind::Extract,
+                    )
+                    .await?;
+                Self::parse_structured_json(&text)
+            }
+
+            LLMProvider::Gateway {
+                base_url,
+                api_key,
+                model,
+            } => {
+                let client = Self::openai_compatible_client(api_key, base_url);
+                let req = self.completion_request(prompt, default_preamble, 4096, Some(schema));
+                let text = self
+                    .call_chat_text(
+                        &client,
+                        model,
+                        req,
+                        "Gateway extraction",
+                        LlmCallKind::Extract,
+                    )
                     .await?;
                 Self::parse_structured_json(&text)
             }
@@ -724,12 +824,23 @@ impl Reasoner {
         model: &str,
         req: CompletionRequest,
         label: &str,
+        kind: LlmCallKind,
     ) -> Result<String> {
+        let started = Instant::now();
         let response = client
             .chat(model)
             .call(req)
             .await
             .map_err(|e| ReasonError::Reasoning(format!("{label} error: {e}")))?;
+        let mut usage = TokenUsage::from(&response.usage);
+        // Prefer raw OpenAI/Gateway usage when present (covers both field names).
+        if let Some(raw_usage) = response.raw.get("usage") {
+            let parsed = parse_openai_compatible_usage(raw_usage);
+            if parsed.total() > 0 {
+                usage = parsed;
+            }
+        }
+        self.record_usage(kind, usage, started.elapsed().as_secs_f64());
         Ok(response.text())
     }
 
@@ -739,11 +850,18 @@ impl Reasoner {
         client: &Anthropic,
         model: &str,
         req: CompletionRequest,
+        kind: LlmCallKind,
     ) -> Result<String> {
+        let started = Instant::now();
         let response = client.completion(model).call(req).await.map_err(|e| {
             error!("Anthropic API call failed: {e}");
             ReasonError::Reasoning(format!("Anthropic error: {e}"))
         })?;
+        self.record_usage(
+            kind,
+            TokenUsage::from(&response.usage),
+            started.elapsed().as_secs_f64(),
+        );
         Ok(response.text())
     }
 
@@ -791,13 +909,20 @@ impl Reasoner {
             LLMProvider::OpenAI { api_key, model } => {
                 let client = OpenAI::new(api_key);
                 let req = self.completion_request(prompt, default_preamble, 4096, None);
-                self.call_chat_text(&client, model, req, "OpenAI completion")
-                    .await
+                self.call_chat_text(
+                    &client,
+                    model,
+                    req,
+                    "OpenAI completion",
+                    LlmCallKind::Complete,
+                )
+                .await
             }
             LLMProvider::Anthropic { api_key, model } => {
                 let client = Anthropic::new(api_key);
                 let req = self.completion_request(prompt, default_preamble, 4096, None);
-                self.call_anthropic_text(&client, model, req).await
+                self.call_anthropic_text(&client, model, req, LlmCallKind::Complete)
+                    .await
             }
             LLMProvider::Gemini { api_key, model } => {
                 let preamble = self
@@ -865,6 +990,11 @@ impl Reasoner {
                     total_tokens,
                     "Gemini completion response"
                 );
+                self.record_usage(
+                    LlmCallKind::Complete,
+                    TokenUsage::new(prompt_tokens, candidates_tokens),
+                    0.0,
+                );
                 if finish_reason == "MAX_TOKENS" {
                     warn!(
                         prompt_tokens,
@@ -893,20 +1023,32 @@ impl Reasoner {
                 let client =
                     Self::openai_compatible_client(api_key, "https://open.bigmodel.cn/api/paas/v4");
                 let req = self.completion_request(prompt, default_preamble, 4096, None);
-                self.call_chat_text(&client, model, req, "GLM completion")
+                self.call_chat_text(&client, model, req, "GLM completion", LlmCallKind::Complete)
                     .await
             }
             LLMProvider::Kimi { api_key, model } => {
                 let client = Self::openai_compatible_client(api_key, "https://api.moonshot.ai/v1");
                 let req = self.completion_request(prompt, default_preamble, 4096, None);
-                self.call_chat_text(&client, model, req, "Kimi completion")
-                    .await
+                self.call_chat_text(
+                    &client,
+                    model,
+                    req,
+                    "Kimi completion",
+                    LlmCallKind::Complete,
+                )
+                .await
             }
             LLMProvider::Ollama { base_url, model } => {
                 let client = Self::openai_compatible_client("ollama", base_url);
                 let req = self.completion_request(prompt, default_preamble, 4096, None);
-                self.call_chat_text(&client, model, req, "Ollama completion")
-                    .await
+                self.call_chat_text(
+                    &client,
+                    model,
+                    req,
+                    "Ollama completion",
+                    LlmCallKind::Complete,
+                )
+                .await
             }
             LLMProvider::Vertex {
                 base_url,
@@ -915,8 +1057,31 @@ impl Reasoner {
             } => {
                 let client = Self::openai_compatible_client(api_key, base_url);
                 let req = self.completion_request(prompt, default_preamble, 4096, None);
-                self.call_chat_text(&client, model, req, "Vertex completion")
-                    .await
+                self.call_chat_text(
+                    &client,
+                    model,
+                    req,
+                    "Vertex completion",
+                    LlmCallKind::Complete,
+                )
+                .await
+            }
+
+            LLMProvider::Gateway {
+                base_url,
+                api_key,
+                model,
+            } => {
+                let client = Self::openai_compatible_client(api_key, base_url);
+                let req = self.completion_request(prompt, default_preamble, 4096, None);
+                self.call_chat_text(
+                    &client,
+                    model,
+                    req,
+                    "Gateway completion",
+                    LlmCallKind::Complete,
+                )
+                .await
             }
             #[cfg(feature = "bedrock")]
             LLMProvider::Bedrock { region, model } => {
@@ -1067,7 +1232,7 @@ Rules:
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                let snippet: String = c.content.chars().take(180).collect();
+                let snippet: String = c.content.chars().take(1500).collect();
                 format!("[{}] {}", i, snippet)
             })
             .collect::<Vec<_>>()
@@ -1569,6 +1734,22 @@ Return JSON exactly:
     fn name(&self) -> &str {
         self.provider.model()
     }
+
+    fn usage_snapshot(&self) -> Option<super::usage::LlmUsageAggregate> {
+        Some(self.usage.snapshot())
+    }
+
+    fn usage_reset(&self) {
+        self.usage.reset();
+    }
+
+    fn usage_set_phase(&self, phase: &str) {
+        self.usage.set_phase(phase);
+    }
+
+    fn usage_set_sink(&self, sink: Option<super::usage::UsageSink>) {
+        self.usage.set_sink_arc(sink);
+    }
 }
 
 #[cfg(test)]
@@ -1578,28 +1759,30 @@ mod tests {
     #[test]
     fn test_provider_builders() {
         let openai = LLMProvider::openai_mini("test-key");
-        assert!(matches!(openai, LLMProvider::OpenAI { model, .. } if model == "gpt-4o-mini"));
+        assert!(matches!(openai, LLMProvider::OpenAI { model, .. } if model == defaults::OPENAI));
 
         let claude = LLMProvider::claude_sonnet("test-key");
-        assert!(matches!(claude, LLMProvider::Anthropic { .. }));
+        assert!(
+            matches!(claude, LLMProvider::Anthropic { model, .. } if model == defaults::ANTHROPIC)
+        );
 
         let gemini = LLMProvider::gemini("test-key");
-        assert!(matches!(gemini, LLMProvider::Gemini { model, .. } if model == "gemini-2.5-flash"));
+        assert!(matches!(gemini, LLMProvider::Gemini { model, .. } if model == defaults::GEMINI));
 
         let glm = LLMProvider::glm("test-key");
-        assert!(matches!(glm, LLMProvider::Glm { ref model, .. } if model == "glm-4-flash"));
+        assert!(matches!(glm, LLMProvider::Glm { ref model, .. } if model == defaults::GLM));
         assert_eq!(glm.provider_name(), "glm");
 
         let glm_plus = LLMProvider::glm_plus("test-key");
-        assert!(matches!(glm_plus, LLMProvider::Glm { model, .. } if model == "glm-4-plus"));
+        assert!(matches!(glm_plus, LLMProvider::Glm { model, .. } if model == defaults::GLM_PLUS));
 
         let kimi = LLMProvider::kimi("test-key");
-        assert!(matches!(kimi, LLMProvider::Kimi { ref model, .. } if model == "moonshot-v1-8k"));
+        assert!(matches!(kimi, LLMProvider::Kimi { ref model, .. } if model == defaults::KIMI));
         assert_eq!(kimi.provider_name(), "kimi");
 
         let kimi_long = LLMProvider::kimi_long("test-key");
         assert!(
-            matches!(kimi_long, LLMProvider::Kimi { model, .. } if model == "moonshot-v1-128k")
+            matches!(kimi_long, LLMProvider::Kimi { model, .. } if model == defaults::KIMI_LONG)
         );
 
         let ollama = LLMProvider::ollama("llama3.3");
@@ -1614,18 +1797,24 @@ mod tests {
         let vertex = LLMProvider::vertex(
             "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/openapi",
             "token",
-            "gemini-2.0-flash-001",
+            defaults::VERTEX,
         );
         assert!(
-            matches!(vertex, LLMProvider::Vertex { ref model, .. } if model == "gemini-2.0-flash-001")
+            matches!(vertex, LLMProvider::Vertex { ref model, .. } if model == defaults::VERTEX)
         );
         assert_eq!(vertex.provider_name(), "vertex");
 
-        let bedrock = LLMProvider::bedrock("us-east-1", "anthropic.claude-3-sonnet-20240229-v1:0");
+        let bedrock = LLMProvider::bedrock("us-east-1", defaults::BEDROCK);
         assert!(
-            matches!(bedrock, LLMProvider::Bedrock { ref region, ref model, .. } if region == "us-east-1" && model == "anthropic.claude-3-sonnet-20240229-v1:0")
+            matches!(bedrock, LLMProvider::Bedrock { ref region, ref model, .. } if region == "us-east-1" && model == defaults::BEDROCK)
         );
         assert_eq!(bedrock.provider_name(), "bedrock");
+
+        let gateway = LLMProvider::gateway("gw-key");
+        assert!(
+            matches!(gateway, LLMProvider::Gateway { ref model, .. } if model == defaults::GATEWAY)
+        );
+        assert_eq!(gateway.provider_name(), "gateway");
     }
 
     #[test]
@@ -1706,7 +1895,7 @@ mod tests {
     #[test]
     fn test_reasoner_name() {
         let openai = Reasoner::new(LLMProvider::openai_mini("test"));
-        assert_eq!(openai.name(), "gpt-4o-mini");
+        assert_eq!(openai.name(), defaults::OPENAI);
 
         let claude = Reasoner::new(LLMProvider::claude_sonnet("test"));
         assert!(claude.name().contains("claude"));

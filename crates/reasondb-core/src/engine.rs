@@ -29,6 +29,12 @@ pub struct SearchConfig {
     pub parallel_branches: bool,
     /// Include intermediate summaries in results
     pub include_path: bool,
+    /// Enable local cross-encoder rerank cascade before LLM verify (default off).
+    pub rerank_cascade: bool,
+    /// If the top rerank score is below this threshold, escalate to LLM verify.
+    /// Raw cross-encoder logits; the default depends on the reranker model
+    /// (see `RerankerModelId::default_confidence_threshold`).
+    pub rerank_confidence_threshold: f32,
 }
 
 impl Default for SearchConfig {
@@ -40,6 +46,8 @@ impl Default for SearchConfig {
             min_confidence: 0.3,
             parallel_branches: true,
             include_path: true,
+            rerank_cascade: false,
+            rerank_confidence_threshold: crate::rerank::configured_rerank_threshold(),
         }
     }
 }
@@ -97,6 +105,12 @@ pub struct TraversalStats {
     pub depth_reached: u8,
     /// Number of LLM calls made
     pub llm_calls: usize,
+    /// Candidates scored by the local reranker (cascade)
+    pub rerank_candidates: usize,
+    /// Candidates that still required LLM verify
+    pub rerank_escalated: usize,
+    /// Highest local rerank score observed
+    pub rerank_top_score: f32,
 }
 
 /// Lock-free counters shared across parallel beam branches.
@@ -111,6 +125,10 @@ struct SharedTraversalStats {
     llm_calls: AtomicUsize,
     /// Approximate result count for early-exit checks without locking.
     result_count: AtomicUsize,
+    rerank_candidates: AtomicUsize,
+    rerank_escalated: AtomicUsize,
+    /// Stored as f32 bits
+    rerank_top_score_bits: std::sync::atomic::AtomicU32,
 }
 
 impl SharedTraversalStats {
@@ -120,6 +138,9 @@ impl SharedTraversalStats {
             nodes_pruned: self.nodes_pruned.load(Ordering::Relaxed),
             depth_reached: self.depth_reached.load(Ordering::Relaxed),
             llm_calls: self.llm_calls.load(Ordering::Relaxed),
+            rerank_candidates: self.rerank_candidates.load(Ordering::Relaxed),
+            rerank_escalated: self.rerank_escalated.load(Ordering::Relaxed),
+            rerank_top_score: f32::from_bits(self.rerank_top_score_bits.load(Ordering::Relaxed)),
         }
     }
 
@@ -191,6 +212,11 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
     /// Access the underlying node store.
     pub fn store(&self) -> &Arc<NodeStore> {
         &self.store
+    }
+
+    /// Access the search configuration.
+    pub fn config(&self) -> &SearchConfig {
+        &self.config
     }
 
     /// Execute a search query starting from a root node
@@ -809,17 +835,106 @@ impl<R: ReasoningEngine + 'static> SearchEngine<R> {
         const MAX_BATCH_INPUTS: usize = 25;
         let top: Vec<&PageNode> = nodes.iter().take(MAX_BATCH_INPUTS).collect();
 
-        // Build BatchVerifyInput using summary-only content (200 chars max).
-        // Full content is still returned in SearchResult; only scoring uses the
-        // condensed version to keep prompt tokens low.
+        // Optional local cross-encoder cascade: score full node text and skip
+        // LLM verify when confidence is high enough.
+        if self.config.rerank_cascade && !top.is_empty() {
+            let reranker = crate::rerank::shared_reranker();
+            let candidates: Vec<crate::rerank::RerankCandidate> = top
+                .iter()
+                .map(|n| {
+                    let body = n.get_content();
+                    let text = format!(
+                        "{}\n{}\n{}",
+                        n.title,
+                        n.summary,
+                        body.chars().take(4000).collect::<String>()
+                    );
+                    crate::rerank::RerankCandidate {
+                        id: n.id.clone(),
+                        text,
+                    }
+                })
+                .collect();
+            let scores = reranker.score(query, &candidates);
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                let dump: Vec<(&str, f32)> =
+                    scores.iter().map(|s| (s.id.as_str(), s.score)).collect();
+                debug!(
+                    query = %query.chars().take(80).collect::<String>(),
+                    candidates = top.len(),
+                    scores = ?dump,
+                    "Rerank cascade scores"
+                );
+            }
+            let decision =
+                crate::rerank::cascade_decide(scores, self.config.rerank_confidence_threshold);
+            stats
+                .rerank_candidates
+                .fetch_add(top.len(), Ordering::Relaxed);
+            stats
+                .rerank_top_score_bits
+                .store(decision.top_score.to_bits(), Ordering::Relaxed);
+
+            if !decision.escalate_to_llm {
+                debug!(
+                    top_score = decision.top_score,
+                    threshold = decision.threshold,
+                    "Rerank cascade confident — skipping LLM verify"
+                );
+                let min_conf = self.config.min_confidence;
+                let by_id: std::collections::HashMap<_, _> = decision
+                    .scores
+                    .iter()
+                    .map(|s| (s.id.as_str(), s.score))
+                    .collect();
+                for node in &top {
+                    let score = by_id.get(node.id.as_str()).copied().unwrap_or(0.0);
+                    if score >= min_conf {
+                        let raw = node.get_content();
+                        let cross_ref_sections = self.resolve_cross_refs(node);
+                        let result = SearchResult {
+                            node_id: node.id.clone(),
+                            title: node.title.clone(),
+                            content: raw.to_string(),
+                            confidence: score,
+                            path: path.clone(),
+                            reasoning_trace: reasoning_trace.clone(),
+                            cross_ref_sections,
+                        };
+                        results.lock().await.push(result);
+                        stats.result_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                return Ok(());
+            }
+
+            stats
+                .rerank_escalated
+                .fetch_add(top.len(), Ordering::Relaxed);
+            debug!(
+                top_score = decision.top_score,
+                threshold = decision.threshold,
+                "Rerank cascade below threshold — escalating to LLM verify"
+            );
+        }
+
+        // Build BatchVerifyInput from fuller node text (not ~180-char summaries).
+        // Cap per-node content to keep the batch prompt bounded.
+        const MAX_VERIFY_CHARS: usize = 1500;
         let inputs: Vec<BatchVerifyInput> = top
             .iter()
             .map(|n| {
                 let raw = n.get_content();
-                let content: String = if !n.summary.is_empty() {
-                    n.summary.chars().take(200).collect()
+                let content: String = if raw.chars().count() > 40 {
+                    raw.chars().take(MAX_VERIFY_CHARS).collect()
+                } else if !n.summary.is_empty() {
+                    format!(
+                        "{}\n{}",
+                        n.summary,
+                        raw.chars().take(MAX_VERIFY_CHARS).collect::<String>()
+                    )
                 } else {
-                    raw.chars().take(180).collect()
+                    raw.chars().take(MAX_VERIFY_CHARS).collect()
                 };
                 BatchVerifyInput {
                     node_id: n.id.clone(),

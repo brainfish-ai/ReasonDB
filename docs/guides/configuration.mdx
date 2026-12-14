@@ -118,10 +118,15 @@ Environment variables override config file values. This is useful for:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `REASONDB_LLM_PROVIDER` | LLM provider (`anthropic`, `openai`, `gemini`, `cohere`, `glm`, `kimi`, `ollama`, `vertex`, `bedrock`) | - |
+| `REASONDB_LLM_PROVIDER` | LLM provider (`anthropic`, `openai`, `gemini`, `glm`, `kimi`, `ollama`, `vertex`, `bedrock`, `gateway`) | - |
 | `REASONDB_LLM_API_KEY` | API key for the chosen LLM provider | - |
-| `REASONDB_MODEL` | Override the default model (required for `ollama`) | - |
+| `AI_GATEWAY_API_KEY` / `VERCEL_TEAM_TOKEN` | API key when `REASONDB_LLM_PROVIDER=gateway` (fallback chain) | - |
+| `REASONDB_MODEL` | Override the default model (required for `ollama`) | provider default |
 | `REASONDB_OLLAMA_BASE_URL` | Ollama server URL (only for `ollama` provider) | `http://localhost:11434/v1` |
+| `REASONDB_CHUNK_STRATEGY` | Default ingest chunking (`markdown_aware` or `agentic`) | `markdown_aware` |
+| `REASONDB_RERANK_CASCADE` | Enable local cross-encoder cascade before LLM verify | `false` |
+| `REASONDB_RERANK_THRESHOLD` | Escalate to LLM when top rerank score is below this (raw cross-encoder logit, not a probability) | Per model: `6.5` for `bge-reranker-v2-m3`, `0.55` for `bge-reranker-base` |
+| `REASONDB_RERANK_MODEL` | Local reranker model: `bge-reranker-v2-m3` (default) or `bge-reranker-base` | `bge-reranker-v2-m3` |
 | `REASONDB_PORT` | Server port | `4444` |
 | `REASONDB_HOST` | Server host | `127.0.0.1` |
 | `REASONDB_PATH` | Database file path | `data/reasondb.redb` |
@@ -138,17 +143,19 @@ Environment variables override config file values. This is useful for:
 
 ### Supported Providers
 
-| Provider | Config Value | Best For |
-|----------|-------------|----------|
-| Anthropic Claude | `anthropic` | Best reasoning quality |
-| OpenAI GPT-4 | `openai` | Widely available |
-| Google Gemini | `gemini` | Cost-effective |
-| Cohere | `cohere` | Enterprise features |
-| GLM (Zhipu AI) | `glm` | Cost-effective |
-| Kimi (Moonshot) | `kimi` | Long context |
-| Ollama (local) | `ollama` | Privacy, no API key needed |
-| Google Vertex AI | `vertex` | GCP, enterprise Gemini |
-| AWS Bedrock | `bedrock` | AWS, Claude and others |
+| Provider | Config Value | Default model | Best For |
+|----------|-------------|---------------|----------|
+| OpenAI | `openai` | `gpt-6-luna` | Cheap capable GPT-6 (replaces retired `gpt-4o`) |
+| Anthropic Claude | `anthropic` | `claude-sonnet-5-5` | Best reasoning quality |
+| Google Gemini | `gemini` | `gemini-3.5-flash-lite` | Cost-effective Flash |
+| GLM (Zhipu AI) | `glm` | `glm-4.7-flash` | Cost-effective |
+| Kimi (Moonshot) | `kimi` | `kimi-k3` | Long context |
+| Ollama (local) | `ollama` | `llama3.3` | Privacy, no API key needed |
+| Google Vertex AI | `vertex` | `gemini-3.5-flash-lite` | GCP, enterprise Gemini |
+| AWS Bedrock | `bedrock` | `anthropic.claude-haiku-5-5` | AWS, Claude and others |
+| Vercel AI Gateway | `gateway` | `openai/gpt-6-luna` | Multi-provider via OpenAI-compatible proxy |
+
+Default model IDs live in one source of truth (`crates/reasondb-core/src/llm/defaults.rs`). Set `REASONDB_MODEL` (or `model` in config) to override.
 
 ### Using Ollama (Local Models)
 
@@ -196,15 +203,44 @@ Vertex AI exposes an OpenAI-compatible endpoint for Gemini models. Set the base 
 
 - **Base URL**: `https://{LOCATION}-aiplatform.googleapis.com/v1/projects/{PROJECT_ID}/locations/{LOCATION}/endpoints/openapi`
 - **API key**: Use `gcloud auth print-access-token` or Application Default Credentials (ADC). Configure via the API or UI (base_url and api_key).
-- **Model**: e.g. `gemini-2.0-flash-001` (see Vertex AI model IDs).
+- **Model**: e.g. `gemini-3.5-flash-lite` (see Vertex AI model IDs). `gemini-2.0-flash-001` was retired 2026-06-01.
 
 ### Using AWS Bedrock
 
 Bedrock uses the AWS default credential chain (env vars, `~/.aws/credentials`, IAM roles). No API key is required.
 
 - **Region**: Set `AWS_REGION` or `REASONDB_LLM_REGION`, or set `region` in the LLM config via the API/UI.
-- **Model**: e.g. `anthropic.claude-3-sonnet-20240229-v1:0` (see [Bedrock model IDs](https://docs.aws.amazon.com/bedrock/latest/userguide/model-ids.html)).
+- **Model**: e.g. `anthropic.claude-haiku-5-5` (see [Bedrock model IDs](https://docs.aws.amazon.com/bedrock/latest/userguide/model-ids.html)). Claude 3 Sonnet is EOL on Bedrock.
 - **Build with Bedrock**: Enable the feature when compiling: `cargo build -p reasondb-server --features bedrock` (requires Rust 1.91+).
+
+### Using Vercel AI Gateway
+
+Gateway is an OpenAI-compatible multi-provider proxy.
+
+```bash
+export REASONDB_LLM_PROVIDER=gateway
+export AI_GATEWAY_API_KEY=...          # falls back to VERCEL_TEAM_TOKEN
+export REASONDB_MODEL=openai/gpt-6-luna # provider-prefixed model ids
+reasondb serve
+```
+
+- **Base URL** (default): `https://ai-gateway.vercel.sh/v1`
+- **Auth**: `Authorization: Bearer <key>`
+- **Model ids**: `openai/...`, `anthropic/...`, `google/...`
+
+### Chunking default
+
+Ingest defaults to **`markdown_aware`** structural chunking. Agentic (LLM) chunking remains available as an opt-in (`REASONDB_CHUNK_STRATEGY=agentic` or per-request `chunk_strategy`). Agentic chunking previously consumed roughly 60% of ingest tokens when it was the default.
+
+### Reranker cascade (optional)
+
+Set `REASONDB_RERANK_CASCADE=true` to score BM25 candidates with a local cross-encoder before LLM verify. LLM verify runs only when the top rerank score of a candidate batch is below `REASONDB_RERANK_THRESHOLD`. Scores are raw cross-encoder logits, so the right threshold depends on the model: the default is **6.5** for `bge-reranker-v2-m3` and **0.55** for `bge-reranker-base`. Set `REASONDB_RERANK_THRESHOLD` to override either one. The v2-m3 default was calibrated on the 12 insurance REASON cases and escalates about 40% of candidates there (see `docs/benchmarks.md`). It is a starting point: re-calibrate on your own corpus with `RUST_LOG=reasondb_core::engine=debug`, which logs every cascade score. Build with `--features reranker` (forwards from `reasondb-server` / `reasondb-cli`).
+
+**Default model:** `BAAI/bge-reranker-v2-m3` as an **INT8** ONNX from `onnx-community/bge-reranker-v2-m3-ONNX` (**~571 MB** download). Stock fastembed FP32 v2-m3 is ~2.27 GB and exceeds the ~2 GB RSS budget, so ReasonDB loads the INT8 graph via a user-defined ONNX path. Override with `REASONDB_RERANK_MODEL=bge-reranker-base` (**~279 MB**) to use the smaller English/Chinese base model.
+
+**Not default:** Qwen3-Reranker-0.6B — generative yes/no scoring is not in fastembed and needs a custom `ort` + chat-template path; kept out for reliability on CPU.
+
+Without `--features reranker`, a lexical fallback is used so CI stays green. The ONNX model is loaded **once** per process (shared).
 
 ## Server Configuration
 

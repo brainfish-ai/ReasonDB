@@ -42,7 +42,7 @@ struct Args {
     )]
     database: String,
 
-    /// LLM provider: openai, anthropic, gemini, cohere, glm, kimi, or ollama
+    /// LLM provider: openai, anthropic, gemini, glm, kimi, ollama, vertex, bedrock, gateway
     #[arg(long, env = "REASONDB_LLM_PROVIDER")]
     llm_provider: Option<String>,
 
@@ -70,7 +70,7 @@ struct Args {
     #[arg(
         long,
         env = "REASONDB_CHUNK_STRATEGY",
-        default_value = "agentic",
+        default_value = "markdown_aware",
         value_parser = ["agentic", "markdown_aware"]
     )]
     chunk_strategy: String,

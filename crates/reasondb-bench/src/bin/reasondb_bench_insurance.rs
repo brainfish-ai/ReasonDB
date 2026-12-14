@@ -29,6 +29,14 @@ struct Args {
 
     #[arg(long, default_value = "")]
     json_out: String,
+
+    /// Limit the number of main suite cases (for spend control).
+    #[arg(long)]
+    case_limit: Option<usize>,
+
+    /// Skip the 5-query cross-reference `/v1/search` suite (REASON cases only).
+    #[arg(long, default_value_t = false)]
+    skip_xref: bool,
 }
 
 struct ReasonTest {
@@ -193,7 +201,22 @@ fn main() -> Result<()> {
     let mut all_term_scores = Vec::new();
     let mut failures: Vec<(usize, String, usize, f64)> = Vec::new();
 
-    for (i, test) in TESTS.iter().enumerate() {
+    let mut total_input_tokens = 0u64;
+    let mut total_output_tokens = 0u64;
+    let mut total_llm_calls = 0u64;
+    let mut total_estimated_cost = 0.0f64;
+    let mut cost_samples = 0u64;
+    let mut cascade_candidates = 0u64;
+    let mut cascade_escalated = 0u64;
+    let mut cascade_rates: Vec<f64> = Vec::new();
+    let mut traces_fetched = 0u64;
+
+    let suite: Vec<&ReasonTest> = match args.case_limit {
+        Some(n) => TESTS.iter().take(n).collect(),
+        None => TESTS.iter().collect(),
+    };
+
+    for (i, test) in suite.iter().enumerate() {
         let idx = i + 1;
         let rql = format!(
             "SELECT * FROM {} REASON '{}' LIMIT 5",
@@ -225,6 +248,46 @@ fn main() -> Result<()> {
                     test.category,
                     term_score * 100.0
                 );
+
+                // Best-effort: pull usage from persisted trace when present.
+                if let Some(tid) = resp.body.get("trace_id").and_then(|v| v.as_str()) {
+                    let trace_url = format!("{base}/v1/tables/{}/traces/{tid}", args.table_id);
+                    if let Ok(tr) = request(&client, "GET", &trace_url, None) {
+                        if (200..300).contains(&tr.status) {
+                            traces_fetched += 1;
+                            if let Some(c) = tr.body.get("rerank_cascade") {
+                                if c.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
+                                    cascade_candidates +=
+                                        c.get("candidates").and_then(|v| v.as_u64()).unwrap_or(0);
+                                    cascade_escalated += c
+                                        .get("escalated_to_llm")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0);
+                                    if let Some(r) =
+                                        c.get("escalation_rate").and_then(|v| v.as_f64())
+                                    {
+                                        cascade_rates.push(r);
+                                    }
+                                }
+                            }
+                            if let Some(u) = tr.body.get("llm_usage") {
+                                total_input_tokens +=
+                                    u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                                total_output_tokens +=
+                                    u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                                total_llm_calls +=
+                                    u.get("calls").and_then(|v| v.as_u64()).unwrap_or(0);
+                                if let Some(c) =
+                                    u.get("estimated_cost_usd").and_then(|v| v.as_f64())
+                                {
+                                    total_estimated_cost += c;
+                                    cost_samples += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 all_times.push(elapsed);
                 all_term_scores.push(term_score);
                 results_by_cat
@@ -287,12 +350,22 @@ fn main() -> Result<()> {
         "  Term recall  : {:.0}% avg",
         mean(&all_term_scores) * 100.0
     );
+    let suite_len = suite.len().max(1);
     println!(
         "  Pass rate    : {}/{} queries ({:.0}%)",
         passed,
-        TESTS.len(),
-        passed as f64 / TESTS.len() as f64 * 100.0
+        suite.len(),
+        passed as f64 / suite_len as f64 * 100.0
     );
+    if total_llm_calls > 0 || total_input_tokens > 0 {
+        println!("\nTOKEN / COST SUMMARY (from query traces)");
+        println!("  LLM calls     : {total_llm_calls}");
+        println!("  Input tokens  : {total_input_tokens}");
+        println!("  Output tokens : {total_output_tokens}");
+        if cost_samples > 0 {
+            println!("  Est. cost USD : {total_estimated_cost:.4}");
+        }
+    }
 
     println!("\nPER-CATEGORY BREAKDOWN");
     for (cat, items) in &results_by_cat {
@@ -349,7 +422,7 @@ fn main() -> Result<()> {
     println!(
         "  {:<30} {:>11.0}% {:>12}",
         "Pass rate",
-        passed as f64 / TESTS.len() as f64 * 100.0,
+        passed as f64 / suite_len as f64 * 100.0,
         "55-70%"
     );
     println!();
@@ -376,7 +449,8 @@ fn main() -> Result<()> {
     let mut xref_combined_scores = Vec::new();
     let mut xref_failures: Vec<(usize, String, String)> = Vec::new();
 
-    for (i, test) in CROSSREF_TESTS.iter().enumerate() {
+    let xref_suite: &[CrossRefTest] = if args.skip_xref { &[] } else { CROSSREF_TESTS };
+    for (i, test) in xref_suite.iter().enumerate() {
         let idx = i + 1;
         let t0 = Instant::now();
         match request(
@@ -487,7 +561,7 @@ fn main() -> Result<()> {
     println!(
         "  Queries with ≥1 cross-ref : {}/{}",
         xref_with_refs,
-        CROSSREF_TESTS.len()
+        xref_suite.len()
     );
     println!("  Avg primary recall        : {:.0}%", avg_primary * 100.0);
     println!(
@@ -513,12 +587,27 @@ fn main() -> Result<()> {
             "table": args.table,
             "table_id": args.table_id,
             "requires_llm": true,
+            "case_limit": args.case_limit,
             "reason_tests": results_by_cat,
             "avg_latency_s": mean(&all_times),
             "median_latency_s": median(&all_times),
             "p95_latency_s": index_p95(&all_times),
+            "latency_p50_ms": median(&all_times) * 1000.0,
+            "latency_p95_ms": index_p95(&all_times) * 1000.0,
             "term_recall_avg": mean(&all_term_scores),
-            "pass_rate": passed as f64 / TESTS.len() as f64,
+            "accuracy": passed as f64 / suite_len as f64,
+            "pass_rate": passed as f64 / suite_len as f64,
+            "llm_calls": total_llm_calls,
+            "input_tokens": total_input_tokens,
+            "output_tokens": total_output_tokens,
+            "estimated_cost_usd": if cost_samples > 0 { Some(total_estimated_cost) } else { None::<f64> },
+            "traces_fetched": traces_fetched,
+            "rerank_candidates": cascade_candidates,
+            "rerank_escalated": cascade_escalated,
+            "escalation_rate": if cascade_candidates > 0 { Some(cascade_escalated as f64 / cascade_candidates as f64) } else { None::<f64> },
+            "escalation_rate_per_query_avg": if cascade_rates.is_empty() { None::<f64> } else { Some(mean(&cascade_rates)) },
+            "passed": passed,
+            "cases": suite.len(),
             "xref_avg_primary": avg_primary,
             "xref_avg_combined": avg_combined,
         });

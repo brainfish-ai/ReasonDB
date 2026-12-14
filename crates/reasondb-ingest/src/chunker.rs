@@ -86,7 +86,9 @@ pub struct ChunkerConfig {
 impl Default for ChunkerConfig {
     fn default() -> Self {
         Self {
-            strategy: ChunkStrategy::Agentic,
+            // Markdown-aware is the default (agentic remains opt-in — it consumed
+            // ~60% of ingest tokens when it was the default).
+            strategy: ChunkStrategy::MarkdownAware,
             target_chunk_size: 1500,
             min_chunk_size: 500,
             max_chunk_size: 3000,

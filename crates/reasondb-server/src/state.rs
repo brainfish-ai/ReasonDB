@@ -273,7 +273,7 @@ impl Default for ServerConfig {
             max_upload_size: 100 * 1024 * 1024, // 100MB
             enable_cors: true,
             generate_summaries: true,
-            chunk_strategy: "agentic".to_string(),
+            chunk_strategy: "markdown_aware".to_string(),
             auth: AuthConfig::default(),
             rate_limit: RateLimitConfig::default(),
             cluster: ClusterNodeConfig::default(),

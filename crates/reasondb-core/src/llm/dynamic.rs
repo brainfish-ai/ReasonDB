@@ -11,11 +11,12 @@ use async_trait::async_trait;
 
 use super::{
     ChunkGroupResult, DocumentRanking, DocumentSummary, NodeSummary, ReasoningEngine,
-    SummarizationContext, TraversalDecision, VerificationResult,
+    SummarizationContext, TraversalDecision, UsageTracker, VerificationResult,
 };
 use crate::error::Result;
 use crate::llm::config::{LlmModelConfig, LlmSettings};
 use crate::llm::provider::Reasoner;
+use crate::llm::usage::LlmUsageAggregate;
 use crate::llm::ReasoningConfig;
 use crate::query_decomposer::{DomainContext, SubQuery};
 
@@ -82,6 +83,10 @@ pub struct DynamicReasoner {
 impl DynamicReasoner {
     /// Build from two separate Reasoner instances.
     pub fn new(ingestion: Reasoner, retrieval: Reasoner) -> Self {
+        // Share one usage tracker so ingest + query totals aggregate together.
+        let shared = UsageTracker::new();
+        let ingestion = ingestion.with_usage_tracker(shared.clone());
+        let retrieval = retrieval.with_usage_tracker(shared);
         Self {
             inner: Arc::new(Inner {
                 ingestion: ArcSwap::from_pointee(ingestion),
@@ -254,6 +259,24 @@ impl ReasoningEngine for DynamicReasoner {
 
     fn mark_retrieval_healthy(&self) {
         self.inner.retrieval_health.mark_healthy();
+    }
+
+    fn usage_snapshot(&self) -> Option<LlmUsageAggregate> {
+        self.retrieval().usage_snapshot()
+    }
+
+    fn usage_reset(&self) {
+        self.retrieval().usage_reset();
+    }
+
+    fn usage_set_phase(&self, phase: &str) {
+        self.retrieval().usage_set_phase(phase);
+        self.ingestion().usage_set_phase(phase);
+    }
+
+    fn usage_set_sink(&self, sink: Option<super::usage::UsageSink>) {
+        self.retrieval().usage_set_sink(sink.clone());
+        self.ingestion().usage_set_sink(sink);
     }
 }
 

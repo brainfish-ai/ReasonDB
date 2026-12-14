@@ -54,6 +54,7 @@ pub mod model;
 pub mod query_decomposer;
 pub mod query_filter;
 pub mod ratelimit;
+pub mod rerank;
 pub mod rql;
 pub mod shard;
 pub mod store;
@@ -79,8 +80,9 @@ pub use cluster::{
 pub use engine::{SearchConfig, SearchEngine, SearchResult};
 pub use error::{ReasonDBError, ReasonError, Result};
 pub use llm::{
-    DynamicReasoner, LLMProvider, LlmModelConfig, LlmOptions, LlmSettings, MockReasoner, Reasoner,
-    ReasoningEngine,
+    DynamicReasoner, LLMProvider, LlmCallKind, LlmCallRecord, LlmModelConfig, LlmOptions,
+    LlmSettings, LlmUsageAggregate, MockReasoner, PriceTable, Reasoner, ReasoningEngine,
+    TokenUsage, UsageSink, UsageTracker, GATEWAY_BASE_URL, LEGACY_OPENAI, LEGACY_OPENAI_GATEWAY,
 };
 pub use model::{
     Document, DocumentId, DocumentRelation, NodeId, NodeMetadata, PageNode, RelationBuilder,
@@ -88,7 +90,13 @@ pub use model::{
 };
 pub use query_decomposer::{DecomposedQuery, DomainContext, SubQuery};
 pub use ratelimit::{RateLimitConfig, RateLimitResult, RateLimitStore, RateLimitTier, RateLimiter};
+pub use rerank::{
+    cascade_decide, configured_rerank_threshold, configured_reranker_model, default_reranker,
+    shared_reranker, CascadeDecision, CrossEncoder, LexicalReranker, NullReranker, RerankCandidate,
+    RerankScore, RerankerModelId,
+};
 pub use shard::{ScatterGatherResult, ShardMap, ShardRouter};
 pub use store::{open_database, NodeStore, StoreStats};
 pub use text_index::{NodeIndexEntry, TextIndex, TextSearchResult};
+pub use trace::{LlmUsageTrace, RerankCascadeTrace};
 pub use trace::{QueryTrace, QueryTraceSummary};
