@@ -47,7 +47,18 @@
 
 <br>
 
-<img src="./assets/banner.png" alt="Similarity is not relevance. ReasonDB replaces broken RAG & vector search." width="100%">
+<p align="center">
+    <strong>Similarity is not relevance.</strong> ReasonDB replaces vector-similarity RAG with hierarchical reasoning retrieval:<br/>
+    documents become trees, and questions walk the branches.
+</p>
+
+<p align="center">
+    <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./assets/reasondb-architecture-dark.gif">
+        <source media="(prefers-color-scheme: light)" srcset="./assets/reasondb-architecture-light.gif">
+        <img src="./assets/reasondb-architecture-dark.png" width="100%" alt="How ReasonDB works. Add documents once: ReasonDB builds a tree of sections with LLM summaries and stores the tree plus a keyword index. For every question: a keyword search finds likely sections, a decision model chooses which branches to explore, and an LLM reads the best sections and returns the answer with the path it took and a confidence score.">
+    </picture>
+</p>
 
 <br>
 
@@ -143,39 +154,36 @@ The insurance corpus above powers this tutorial app. It runs `REASON` queries an
 <h2>How It Works</h2>
 
 ```mermaid
-%%{init: {'theme': 'dark'}}%%
-flowchart TD
-    subgraph Ingestion["Ingestion Pipeline (Plugin-Driven)"]
-        A["Documents / URLs"] -->|Extractor Plugin| B["Markdown"]
-        B -->|Post-Processor Plugin| C["Cleaned Markdown"]
-        C -->|Chunker| D["Semantic Chunks"]
-        P["Pre-chunked JSON"] -->|"bypasses extract + chunk"| D
-        D --> E["Build Hierarchical Tree"]
-        E -->|Bottom-up| F["LLM Summarizes Each Node"]
+flowchart LR
+    subgraph Ingest["Add documents (once)"]
+        direction LR
+        A["1. Add documents<br/>PDF, Office, web pages"] --> B["2. Build a tree<br/>sections + LLM summaries"]
+        B --> C[("3. Store it<br/>tree + keyword index")]
     end
 
-    subgraph Search["Search & Reasoning"]
-        G["Natural Language Query"] --> G1["BM25 Candidates + Title Boost"]
-        G1 --> G2["Recursive Tree-Grep Pre-Filter"]
-        G2 --> H["LLM Ranks by Summaries + Match Signals"]
-        H -->|Selects relevant branches| I["Traverse Tree"]
-        I -->|Parallel beam search| J["Drill Into Leaf Nodes"]
+    subgraph Query["Ask questions (every query)"]
+        direction LR
+        Q1["1. Ask a question<br/>RQL via API, CLI or app"] --> Q2["2. Find likely sections<br/>keyword search (BM25)"]
+        Q2 --> Q3["3. Choose branches<br/>decision model picks which to explore"]
+        Q3 --> Q4["4. Read the best sections<br/>LLM extracts the answer"]
+        Q4 --> R["Answer + reasoning path<br/>with confidence score"]
     end
 
-    subgraph Result["Response"]
-        J --> K["Extract Answer"]
-        K --> L["Confidence Score + Reasoning Path"]
-    end
-
-    Ingestion --> Search
+    C -. "read by queries" .-> Q2
 ```
 
-1. **Extract** - Extractor plugins convert documents and URLs to Markdown (built-in: [MarkItDown](https://github.com/microsoft/markitdown))
-2. **Chunk** - Content is split into semantic chunks with heading detection — or bypass entirely with pre-chunked JSON via `/ingest/chunks`
-3. **Build Tree** - Chunks are organized into a hierarchical tree structure, preserving per-chunk metadata (page numbers, line ranges, custom attributes)
-4. **Summarize** - LLM generates summaries for each node (bottom-up); pre-supplied summaries are used as-is
-5. **Search** - 4-phase pipeline: BM25 candidate selection → recursive tree-grep filtering → LLM summary ranking → parallel beam-search traversal
-6. **Return** - Relevant content with extracted answers, confidence scores, and the full reasoning path
+**Add documents (once)**
+
+1. **Add documents** - Extractor plugins turn PDFs, Office files and URLs into Markdown (built-in: [MarkItDown](https://github.com/microsoft/markitdown)); pre-chunked JSON can skip this via `/ingest/chunks`
+2. **Build a tree** - Content is chunked into sections and organized into a hierarchical tree; an LLM writes a summary for each node (bottom-up), keeping per-chunk metadata such as page numbers and line ranges
+3. **Store it** - The tree is saved in the embedded store alongside a keyword (BM25) index
+
+**Ask questions (every query)**
+
+1. **Ask a question** - Send an RQL `REASON` query through the HTTP API, CLI or desktop client
+2. **Find likely sections** - Keyword search picks candidate documents and sections; weak evidence triggers an LLM query expansion, and a structural filter plus summary ranking narrows the list
+3. **Choose branches** - A decision model chooses which branches of the tree to explore (falling back to the LLM if needed), using parallel beam search
+4. **Read the best sections** - An LLM reads the selected leaves and extracts the answer, returned with a confidence score and the full reasoning path
 
 <h2>Quick Start</h2>
 
