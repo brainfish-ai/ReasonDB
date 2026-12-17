@@ -212,7 +212,10 @@ impl ReasonDbApi {
         self.parse_json(response).await
     }
 
-    pub async fn list_jobs(&self, limit: Option<usize>) -> Result<Vec<JobStatusResponse>, ApiError> {
+    pub async fn list_jobs(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Vec<JobStatusResponse>, ApiError> {
         let path = match limit {
             Some(n) => format!("/v1/jobs?limit={n}"),
             None => "/v1/jobs".to_string(),

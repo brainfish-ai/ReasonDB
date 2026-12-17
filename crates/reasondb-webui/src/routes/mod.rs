@@ -546,12 +546,7 @@ async fn config_get(State(state): State<AppState>, jar: CookieJar) -> impl IntoR
     let api = ReasonDbApi::new(conn.clone());
     let health = health_opt(&api).await;
     match api.get_llm_config().await {
-        Ok(cfg) => Html(html::config_page(
-            &conn,
-            health.as_ref(),
-            Some(&cfg),
-            None,
-        )),
+        Ok(cfg) => Html(html::config_page(&conn, health.as_ref(), Some(&cfg), None)),
         Err(e) => Html(html::config_page(
             &conn,
             health.as_ref(),
@@ -1054,15 +1049,12 @@ mod tests {
     #[tokio::test]
     async fn backups_and_auth_routes_render() {
         let app = router().with_state(test_state());
-        for path in ["/backups", "/auth", "/jobs", "/metrics", "/config", "/plugins"] {
+        for path in [
+            "/backups", "/auth", "/jobs", "/metrics", "/config", "/plugins",
+        ] {
             let response = app
                 .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri(path)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK, "path {path}");

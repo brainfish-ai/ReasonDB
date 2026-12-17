@@ -344,7 +344,9 @@ pub fn home_page(
     let err_html = err.map(flash_error).unwrap_or_default();
     let cluster_html = match cluster {
         Some(s) => render_cluster_card(s),
-        None => r#"<p class="muted">Cluster status unavailable. Check Connect settings.</p>"#.into(),
+        None => {
+            r#"<p class="muted">Cluster status unavailable. Check Connect settings.</p>"#.into()
+        }
     };
     let topo = match cluster {
         Some(s) => topology_svg(nodes, s.leader_id.as_deref()),
@@ -833,16 +835,13 @@ pub fn deploy_page(conn: &ConnectionConfig, health: Option<&HealthResponse>) -> 
     let gcp = "https://deploy.cloud.run/?git_repo=https://github.com/brainfish-ai/ReasonDB&dir=deploy/gcp/cloud-run";
     let azure = "https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fbrainfish-ai%2FReasonDB%2Fmain%2Fdeploy%2Fazure%2Fazuredeploy.json";
 
-    let docker = esc(
-        r#"docker run --rm --pull always --name reasondb \
+    let docker = esc(r#"docker run --rm --pull always --name reasondb \
   -p 4444:4444 -p 5173:5173 \
   -v reasondb_data:/data \
   -e REASONDB_HOST=0.0.0.0 \
-  brainfishai/reasondb:latest"#,
-    );
+  brainfishai/reasondb:latest"#);
 
-    let compose = esc(
-        r#"services:
+    let compose = esc(r#"services:
   node1:
     image: brainfishai/reasondb:latest
     environment:
@@ -903,16 +902,13 @@ pub fn deploy_page(conn: &ConnectionConfig, health: Option<&HealthResponse>) -> 
 volumes:
   node1-data:
   node2-data:
-  node3-data:"#,
-    );
+  node3-data:"#);
 
-    let cli = esc(
-        r#"# API
+    let cli = esc(r#"# API
 cargo run -p reasondb-server -- --host 0.0.0.0 --port 4444
 
 # Cluster Console
-cargo run -p reasondb-webui -- --host 0.0.0.0 --port 5173 --api-url http://127.0.0.1:4444"#,
-    );
+cargo run -p reasondb-webui -- --host 0.0.0.0 --port 5173 --api-url http://127.0.0.1:4444"#);
 
     let body = format!(
         r#"
@@ -1411,7 +1407,13 @@ mod tests {
 
     #[test]
     fn layout_includes_sidebar_sections() {
-        let html = layout("T", "cluster", &sample_conn(), Some(&sample_health()), "<p>x</p>");
+        let html = layout(
+            "T",
+            "cluster",
+            &sample_conn(),
+            Some(&sample_health()),
+            "<p>x</p>",
+        );
         assert!(html.contains("Cluster Console"));
         assert!(html.contains("href=\"/cluster\""));
         assert!(html.contains("href=\"/deploy\""));
