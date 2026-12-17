@@ -1,15 +1,36 @@
 ---
 title: Cloud Deployment
-description: Deploy ReasonDB on AWS or GCP for customer testing using Terraform or Pulumi
+description: Deploy ReasonDB on AWS, GCP, or Azure using one-click templates, Terraform, or Pulumi
 ---
 
-Deploy a self-hosted ReasonDB instance into your own cloud account in under 5 minutes. All templates live in the `deploy/` directory of the repository and provision a single VM with a persistent data disk — the same pattern used by Qdrant, Weaviate, and other stateful databases for self-hosted testing.
+Deploy a self-hosted ReasonDB instance into your own cloud account in under 5 minutes. All templates live in the `deploy/` directory of the repository.
 
 <Note>
-These templates are designed for **testing and evaluation**. They provision a single node without TLS termination or a load balancer. For production deployments, see [Clustering](/guides/clustering).
+One-click and IaC VM templates are designed for **testing and evaluation**. They typically provision without TLS termination or a load balancer. For production multi-node setups, see [Clustering](/guides/clustering).
 </Note>
 
-## What Gets Provisioned
+## One-Click Cloud Deploy
+
+| Cloud | What you get | Deploy |
+|-------|--------------|--------|
+| **AWS** | EC2 + EBS (standalone or 3-node cluster) + [Cluster Console](#cluster-console) on port `5173` | [Launch Stack](https://console.aws.amazon.com/cloudformation/home#/stacks/create/review?stackName=reasondb&templateURL=https://raw.githubusercontent.com/brainfish-ai/ReasonDB/main/deploy/aws/cloudformation/reasondb.yaml) |
+| **GCP** | Cloud Run API only (single `$PORT`; ephemeral `/tmp` storage) | [Run on Google Cloud](https://deploy.cloud.run/?git_repo=https://github.com/brainfish-ai/ReasonDB&dir=deploy/gcp/cloud-run) |
+| **Azure** | Container Instances with API + Cluster Console and Azure Files at `/data` | [Deploy to Azure](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fbrainfish-ai%2FReasonDB%2Fmain%2Fdeploy%2Fazure%2Fazuredeploy.json) |
+
+Published image: `brainfishai/reasondb:latest` (includes `reasondb-server` and `reasondb-webui`).
+
+## Cluster Console
+
+The Cluster Console (`crates/reasondb-webui`) is a Rust Axum UI on port **5173**. Locally:
+
+```bash
+make client-dev
+# or: cargo run -p reasondb-webui
+```
+
+Cloud deploys that expose the console (AWS CFN, Azure ACI) start a second container from the same image with `REASONDB_URL` pointed at the API.
+
+## What Gets Provisioned (Terraform / Pulumi VMs)
 
 <Tabs>
   <Tab title="AWS">
@@ -26,7 +47,7 @@ These templates are designed for **testing and evaluation**. They provision a si
   </Tab>
 </Tabs>
 
-ReasonDB runs as a Docker container on the VM. The data disk holds the `reasondb.redb` database file independently of the boot disk — you can upgrade or replace the VM without losing data.
+ReasonDB runs as a Docker container (`brainfishai/reasondb:latest`) on the VM. The data disk holds the `reasondb.redb` database file independently of the boot disk — you can upgrade or replace the VM without losing data.
 
 ## Choose Your IaC Tool
 
@@ -44,8 +65,8 @@ ReasonDB runs as a Docker container on the VM. The data disk holds the `reasondb
 Clone the repository to get the deployment templates:
 
 ```bash
-git clone https://github.com/reasondb/reasondb.git
-cd reasondb
+git clone https://github.com/brainfish-ai/ReasonDB.git
+cd ReasonDB
 ```
 
 Make sure you have credentials set up for your target cloud:

@@ -85,6 +85,7 @@ ReasonDB introduces **Hierarchical Reasoning Retrieval (HRR)**, a fundamentally 
 - [Benchmarks](#benchmarks)
 - [How It Works](#how-it-works)
 - [Quick Start](#quick-start)
+- [One-Click Cloud Deploy](#one-click-cloud-deploy)
 - [Interactive Tutorials](#interactive-tutorials)
 - [Query with RQL](#query-with-rql)
 - [Plugin Architecture](#plugin-architecture)
@@ -319,18 +320,37 @@ make docker-down-v    # Stop and remove data volume
 make docker-ps        # Check health status
 ```
 
-#### ReasonDB Web UI (Rust)
+#### Cluster Console (Web UI)
 
-The primary browser UI is a Rust Axum app (`crates/reasondb-webui`). It talks to a running ReasonDB server over HTTP.
+The Cluster Console is a Rust Axum app (`crates/reasondb-webui`). It talks to a running ReasonDB server over HTTP (default **http://127.0.0.1:5173**).
 
 ```bash
 # Terminal 1 — server
 reasondb serve --host 127.0.0.1 --port 4444
 
-# Terminal 2 — Rust web UI (default http://127.0.0.1:5173)
+# Terminal 2 — Cluster Console
 make client-dev
-# or: cargo run -p reasondb-webui -- --api-url http://127.0.0.1:4444
+# or: cargo run -p reasondb-webui
+# Env: REASONDB_URL, REASONDB_UI_HOST, REASONDB_UI_PORT, REASONDB_API_KEY
 ```
+
+The published Docker image includes both `reasondb-server` and `reasondb-webui`. Cloud templates run them as two containers from `brainfishai/reasondb:latest`.
+
+#### One-Click Cloud Deploy
+
+Launch ReasonDB in your own cloud account. Templates live under `deploy/`.
+
+| Cloud | What you get | Deploy |
+|-------|--------------|--------|
+| **AWS** | EC2 + EBS (standalone or 3-node cluster) + Cluster Console | [![Launch Stack](https://cdn.rawgit.com/buildkite/cloudformation-launch-stack-button-svg/master/launch-stack.svg)](https://console.aws.amazon.com/cloudformation/home#/stacks/create/review?stackName=reasondb&templateURL=https://raw.githubusercontent.com/brainfish-ai/ReasonDB/main/deploy/aws/cloudformation/reasondb.yaml) |
+| **GCP** | Cloud Run API (single port; ephemeral storage) | [![Run on Google Cloud](https://deploy.cloud.run/button.svg)](https://deploy.cloud.run/?git_repo=https://github.com/brainfish-ai/ReasonDB&dir=deploy/gcp/cloud-run) |
+| **Azure** | Container Instances (API + Console) + Azure Files | [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fbrainfish-ai%2FReasonDB%2Fmain%2Fdeploy%2Fazure%2Fazuredeploy.json) |
+
+- AWS template: `deploy/aws/cloudformation/reasondb.yaml`
+- GCP Cloud Run: `deploy/gcp/cloud-run/` — [deploy button URL](https://deploy.cloud.run/?git_repo=https://github.com/brainfish-ai/ReasonDB&dir=deploy/gcp/cloud-run)
+- Azure ARM: `deploy/azure/azuredeploy.json` — [portal deploy URL](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fbrainfish-ai%2FReasonDB%2Fmain%2Fdeploy%2Fazure%2Fazuredeploy.json)
+
+For Terraform/Pulumi VM deploys, see [docs/guides/deployment](docs/guides/deployment/overview.mdx).
 
 #### ReasonDB Desktop App (optional Tauri)
 

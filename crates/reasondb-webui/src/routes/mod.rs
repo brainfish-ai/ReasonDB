@@ -2,19 +2,33 @@ use axum::{
     extract::{Form, Path, Query, State},
     http::{header, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::get,
+    routing::{get, post},
     Router,
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar};
 use serde::Deserialize;
 
-use crate::api::{IngestTextRequest, ReasonDbApi};
+use crate::api::{CreateKeyRequest, IngestTextRequest, ReasonDbApi};
 use crate::html;
 use crate::state::{AppState, ConnectionConfig};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(home))
+        .route("/cluster", get(cluster_get))
+        .route("/cluster/nodes/add", post(cluster_add_node))
+        .route("/cluster/nodes/remove", post(cluster_remove_node))
+        .route("/backups", get(backups_get).post(backups_create))
+        .route("/backups/{id}/verify", post(backups_verify))
+        .route("/backups/{id}/restore", post(backups_restore))
+        .route("/auth", get(auth_get))
+        .route("/auth/keys", post(auth_create_key))
+        .route("/auth/keys/{id}/revoke", post(auth_revoke_key))
+        .route("/jobs", get(jobs_get))
+        .route("/metrics", get(metrics_get))
+        .route("/config", get(config_get))
+        .route("/plugins", get(plugins_get))
+        .route("/deploy", get(deploy_get))
         .route("/connect", get(connect_get).post(connect_post))
         .route("/tables", get(tables_get).post(tables_post))
         .route("/tables/{table_id}", get(table_detail))
@@ -50,7 +64,530 @@ async fn home(State(state): State<AppState>, jar: CookieJar) -> impl IntoRespons
     let conn = conn_from(&jar, &state);
     let api = ReasonDbApi::new(conn.clone());
     let health = health_opt(&api).await;
-    Html(html::home_page(&conn, health.as_ref()))
+    let cluster = api.cluster_status().await.ok();
+    let nodes = api
+        .cluster_nodes()
+        .await
+        .map(|r| r.nodes)
+        .unwrap_or_default();
+    let table_count = api.list_tables().await.ok().map(|t| t.total);
+    let err = if cluster.is_none() && health.is_none() {
+        Some("Could not reach ReasonDB API. Configure Connect.")
+    } else {
+        None
+    };
+    Html(html::home_page(
+        &conn,
+        health.as_ref(),
+        cluster.as_ref(),
+        &nodes,
+        table_count,
+        err,
+    ))
+}
+
+async fn cluster_get(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    let status = api.cluster_status().await;
+    let nodes = api.cluster_nodes().await;
+    match (status, nodes) {
+        (Ok(s), Ok(n)) => Html(html::cluster_page(
+            &conn,
+            health.as_ref(),
+            Some(&s),
+            &n.nodes,
+            None,
+            None,
+        )),
+        (Err(e), Ok(n)) => Html(html::cluster_page(
+            &conn,
+            health.as_ref(),
+            None,
+            &n.nodes,
+            None,
+            Some(&e.user_message()),
+        )),
+        (Ok(s), Err(e)) => Html(html::cluster_page(
+            &conn,
+            health.as_ref(),
+            Some(&s),
+            &[],
+            None,
+            Some(&e.user_message()),
+        )),
+        (Err(e), Err(_)) => Html(html::cluster_page(
+            &conn,
+            health.as_ref(),
+            None,
+            &[],
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AddNodeForm {
+    node_id: String,
+    raft_addr: String,
+    #[serde(default)]
+    api_addr: String,
+}
+
+async fn cluster_add_node(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Form(form): Form<AddNodeForm>,
+) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    let api_addr = form.api_addr.trim();
+    let result = api
+        .add_cluster_node(
+            form.node_id.trim(),
+            form.raft_addr.trim(),
+            if api_addr.is_empty() {
+                None
+            } else {
+                Some(api_addr)
+            },
+        )
+        .await;
+    let status = api.cluster_status().await.ok();
+    let nodes = api
+        .cluster_nodes()
+        .await
+        .map(|r| r.nodes)
+        .unwrap_or_default();
+    match result {
+        Ok(op) => Html(html::cluster_page(
+            &conn,
+            health.as_ref(),
+            status.as_ref(),
+            &nodes,
+            Some(&op.message),
+            None,
+        )),
+        Err(e) => Html(html::cluster_page(
+            &conn,
+            health.as_ref(),
+            status.as_ref(),
+            &nodes,
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoveNodeForm {
+    node_id: String,
+}
+
+async fn cluster_remove_node(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Form(form): Form<RemoveNodeForm>,
+) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    let result = api.remove_cluster_node(form.node_id.trim()).await;
+    let status = api.cluster_status().await.ok();
+    let nodes = api
+        .cluster_nodes()
+        .await
+        .map(|r| r.nodes)
+        .unwrap_or_default();
+    match result {
+        Ok(op) => Html(html::cluster_page(
+            &conn,
+            health.as_ref(),
+            status.as_ref(),
+            &nodes,
+            Some(&op.message),
+            None,
+        )),
+        Err(e) => Html(html::cluster_page(
+            &conn,
+            health.as_ref(),
+            status.as_ref(),
+            &nodes,
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+async fn backups_get(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    match api.list_backups().await {
+        Ok(list) => Html(html::backups_page(
+            &conn,
+            health.as_ref(),
+            &list,
+            None,
+            None,
+        )),
+        Err(e) => Html(html::backups_page(
+            &conn,
+            health.as_ref(),
+            &[],
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateBackupForm {
+    #[serde(default = "default_full")]
+    backup_type: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    verify: Option<String>,
+}
+
+fn default_full() -> String {
+    "full".into()
+}
+
+async fn backups_create(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Form(form): Form<CreateBackupForm>,
+) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    let verify = form.verify.as_deref() == Some("true");
+    let desc = form.description.trim();
+    let result = api
+        .create_backup(
+            form.backup_type.trim(),
+            if desc.is_empty() { None } else { Some(desc) },
+            verify,
+        )
+        .await;
+    let list = api.list_backups().await.unwrap_or_default();
+    match result {
+        Ok(b) => Html(html::backups_page(
+            &conn,
+            health.as_ref(),
+            &list,
+            Some(&format!("Created backup {}", b.id)),
+            None,
+        )),
+        Err(e) => Html(html::backups_page(
+            &conn,
+            health.as_ref(),
+            &list,
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+async fn backups_verify(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    let result = api.verify_backup(&id).await;
+    let list = api.list_backups().await.unwrap_or_default();
+    match result {
+        Ok(v) => {
+            let msg = format!(
+                "Backup {} verify: {}",
+                v.backup_id,
+                if v.valid { "valid" } else { "invalid" }
+            );
+            Html(html::backups_page(
+                &conn,
+                health.as_ref(),
+                &list,
+                Some(&msg),
+                None,
+            ))
+        }
+        Err(e) => Html(html::backups_page(
+            &conn,
+            health.as_ref(),
+            &list,
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RestoreBackupForm {
+    target_path: String,
+    #[serde(default)]
+    overwrite: Option<String>,
+}
+
+async fn backups_restore(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Path(id): Path<String>,
+    Form(form): Form<RestoreBackupForm>,
+) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    let overwrite = form.overwrite.as_deref() == Some("true");
+    let result = api
+        .restore_backup(&id, form.target_path.trim(), overwrite)
+        .await;
+    let list = api.list_backups().await.unwrap_or_default();
+    match result {
+        Ok(r) => Html(html::backups_page(
+            &conn,
+            health.as_ref(),
+            &list,
+            Some(&format!(
+                "Restored {} → {} ({})",
+                r.backup_id, r.target_path, r.status
+            )),
+            None,
+        )),
+        Err(e) => Html(html::backups_page(
+            &conn,
+            health.as_ref(),
+            &list,
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+async fn auth_get(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    match api.list_api_keys().await {
+        Ok(list) => Html(html::auth_page(
+            &conn,
+            health.as_ref(),
+            &list.keys,
+            None,
+            None,
+            None,
+        )),
+        Err(e) => Html(html::auth_page(
+            &conn,
+            health.as_ref(),
+            &[],
+            None,
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateKeyForm {
+    name: String,
+    #[serde(default)]
+    environment: String,
+    #[serde(default)]
+    permissions: String,
+    #[serde(default)]
+    description: String,
+}
+
+async fn auth_create_key(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Form(form): Form<CreateKeyForm>,
+) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    let perms: Option<Vec<String>> = {
+        let p = form.permissions.trim();
+        if p.is_empty() {
+            None
+        } else {
+            Some(
+                p.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            )
+        }
+    };
+    let desc = form.description.trim();
+    let env = form.environment.trim();
+    let req = CreateKeyRequest {
+        name: form.name.trim().to_string(),
+        environment: if env.is_empty() {
+            None
+        } else {
+            Some(env.to_string())
+        },
+        permissions: perms,
+        description: if desc.is_empty() {
+            None
+        } else {
+            Some(desc.to_string())
+        },
+        rate_limit_rpm: None,
+        rate_limit_rpd: None,
+        expires_in_days: None,
+    };
+    let result = api.create_api_key(&req).await;
+    let keys = api
+        .list_api_keys()
+        .await
+        .map(|l| l.keys)
+        .unwrap_or_default();
+    match result {
+        Ok(created) => Html(html::auth_page(
+            &conn,
+            health.as_ref(),
+            &keys,
+            Some(&created),
+            Some("API key created."),
+            None,
+        )),
+        Err(e) => Html(html::auth_page(
+            &conn,
+            health.as_ref(),
+            &keys,
+            None,
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+async fn auth_revoke_key(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    let result = api.revoke_api_key(&id).await;
+    let keys = api
+        .list_api_keys()
+        .await
+        .map(|l| l.keys)
+        .unwrap_or_default();
+    match result {
+        Ok(()) => Html(html::auth_page(
+            &conn,
+            health.as_ref(),
+            &keys,
+            None,
+            Some(&format!("Revoked key {id}")),
+            None,
+        )),
+        Err(e) => Html(html::auth_page(
+            &conn,
+            health.as_ref(),
+            &keys,
+            None,
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+async fn jobs_get(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    match api.list_jobs(Some(50)).await {
+        Ok(jobs) => Html(html::jobs_page(&conn, health.as_ref(), &jobs, None)),
+        Err(e) => Html(html::jobs_page(
+            &conn,
+            health.as_ref(),
+            &[],
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+async fn metrics_get(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    match api.metrics_text().await {
+        Ok(text) => Html(html::metrics_page(
+            &conn,
+            health.as_ref(),
+            Some(&text),
+            None,
+        )),
+        Err(e) => Html(html::metrics_page(
+            &conn,
+            health.as_ref(),
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+async fn config_get(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    match api.get_llm_config().await {
+        Ok(cfg) => Html(html::config_page(
+            &conn,
+            health.as_ref(),
+            Some(&cfg),
+            None,
+        )),
+        Err(e) => Html(html::config_page(
+            &conn,
+            health.as_ref(),
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+async fn plugins_get(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    match api.list_plugins().await {
+        Ok(list) => Html(html::plugins_page(
+            &conn,
+            health.as_ref(),
+            &list.plugins,
+            Some(list.enabled),
+            None,
+        )),
+        Err(e) => Html(html::plugins_page(
+            &conn,
+            health.as_ref(),
+            &[],
+            None,
+            Some(&e.user_message()),
+        )),
+    }
+}
+
+async fn deploy_get(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    let conn = conn_from(&jar, &state);
+    let api = ReasonDbApi::new(conn.clone());
+    let health = health_opt(&api).await;
+    Html(html::deploy_page(&conn, health.as_ref()))
 }
 
 async fn connect_get(State(_state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
@@ -240,7 +777,6 @@ async fn document_detail(
             None,
         )),
         (Err(e), _) => {
-            // Fabricate empty page with error
             let dummy = crate::api::DocumentDetail {
                 id: document_id.clone(),
                 title: document_id.clone(),
@@ -341,7 +877,6 @@ async fn ingest_post(
     };
     match api.ingest_text(form.table.trim(), &req).await {
         Ok(mut job) => {
-            // Poll briefly for completion so the UI shows a useful status.
             for _ in 0..40 {
                 if matches!(
                     job.status.to_ascii_lowercase().as_str(),
@@ -434,6 +969,24 @@ async fn static_file(Path(file): Path<String>) -> Response {
             include_str!("../../static/logo.svg"),
         )
             .into_response(),
+        "logo-aws.svg" => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "image/svg+xml")],
+            include_str!("../../static/logo-aws.svg"),
+        )
+            .into_response(),
+        "logo-gcp.svg" => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "image/svg+xml")],
+            include_str!("../../static/logo-gcp.svg"),
+        )
+            .into_response(),
+        "logo-azure.svg" => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "image/svg+xml")],
+            include_str!("../../static/logo-azure.svg"),
+        )
+            .into_response(),
         "logo-white.png" => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "image/png")],
@@ -441,5 +994,99 @@ async fn static_file(Path(file): Path<String>) -> Response {
         )
             .into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    fn test_state() -> AppState {
+        AppState::new("http://127.0.0.1:4444".into(), None)
+    }
+
+    #[tokio::test]
+    async fn deploy_route_renders() {
+        let app = router().with_state(test_state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/deploy")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains("Deploy to Cloud"));
+        assert!(body.contains("brainfishai/reasondb:latest"));
+        assert!(body.contains("cloudformation"));
+    }
+
+    #[tokio::test]
+    async fn cluster_route_renders_without_api() {
+        let app = router().with_state(test_state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/cluster")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains("Cluster"));
+        assert!(body.contains("Add node"));
+    }
+
+    #[tokio::test]
+    async fn backups_and_auth_routes_render() {
+        let app = router().with_state(test_state());
+        for path in ["/backups", "/auth", "/jobs", "/metrics", "/config", "/plugins"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "path {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn query_route_renders() {
+        let app = router().with_state(test_state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/query")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains("Run query"));
+        assert!(body.contains("RQL"));
     }
 }
