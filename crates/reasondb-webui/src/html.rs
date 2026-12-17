@@ -265,8 +265,8 @@ fn render_cluster_card(status: &ClusterStatusResponse) -> String {
           </div>
           <div class="stat">
             <div class="stat-label">Log</div>
-            <div class="stat-value mono">c {commit}</div>
-            <div class="stat-meta">applied {applied}</div>
+            <div class="stat-value mono">{commit} / {applied}</div>
+            <div class="stat-meta">commit · last applied</div>
           </div>
         </div>
         "#,
