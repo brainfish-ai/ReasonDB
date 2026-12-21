@@ -139,6 +139,8 @@ mod tests {
             rerank_cascade: None,
             sufficiency: None,
             expansion: None,
+            stage_timings: None,
+            decisions: None,
         }
     }
 

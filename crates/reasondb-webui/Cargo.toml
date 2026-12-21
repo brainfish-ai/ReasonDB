@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Rust-native Axum web UI for ReasonDB (Askama templates)"
+description = "Rust-native Axum Cluster Console for ReasonDB (server-rendered HTML/CSS)"
 
 [[bin]]
 name = "reasondb-webui"
@@ -15,7 +15,7 @@ path = "src/main.rs"
 axum = { version = "0.8", features = ["macros", "form"] }
 axum-extra = { version = "0.12", features = ["cookie", "form"] }
 tower-http = { version = "0.7", features = ["trace"] }
-tower = "0.5"
+tower = { version = "0.5", features = ["util"] }
 http = "1"
 
 # Async + HTTP client

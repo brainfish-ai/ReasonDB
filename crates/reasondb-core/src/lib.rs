@@ -47,6 +47,7 @@ pub mod auth;
 pub mod backup;
 pub mod cache;
 pub mod cluster;
+pub mod decisions;
 pub mod engine;
 pub mod error;
 pub mod gap_alias;
@@ -78,6 +79,9 @@ pub use cluster::{
     ClusterConfig, ClusterNode, ClusterState, ClusterStateMachine, LogEntry, LogEntryType,
     NetworkClient, NetworkMessage, NodeConfig, NodeId as ClusterNodeId, NodeRole, NodeStatus,
     RaftNode,
+};
+pub use decisions::{
+    DecisionConfig, DecisionProviderKind, DecisionsService, DEFAULT_DECISION_MODEL,
 };
 pub use engine::{SearchConfig, SearchEngine, SearchResult};
 pub use error::{ReasonDBError, ReasonError, Result};

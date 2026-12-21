@@ -1,0 +1,37 @@
+{
+  "name": "reasondb",
+  "description": "ReasonDB — reasoning-native database API on Google Cloud Run (single-port API; ephemeral storage).",
+  "repository": "https://github.com/brainfish-ai/ReasonDB",
+  "env": {
+    "REASONDB_LLM_PROVIDER": {
+      "description": "LLM provider seed (openai, anthropic, gemini, gateway, …). Optional after first configure via API.",
+      "required": false
+    },
+    "REASONDB_LLM_API_KEY": {
+      "description": "API key for the LLM provider (or AI Gateway key when using gateway).",
+      "required": false
+    },
+    "REASONDB_MODEL": {
+      "description": "Optional model override (leave empty for provider default).",
+      "required": false
+    },
+    "REASONDB_LLM_BASE_URL": {
+      "description": "Optional custom LLM base URL (Ollama or compatible endpoints).",
+      "required": false
+    },
+    "REASONDB_AUTH_ENABLED": {
+      "description": "Set true to require API key authentication.",
+      "value": "false",
+      "required": false
+    },
+    "REASONDB_MASTER_KEY": {
+      "description": "Master admin key when auth is enabled.",
+      "required": false
+    },
+    "REASONDB_PATH": {
+      "description": "Database file path. Cloud Run FS is ephemeral; default /tmp/reasondb.redb.",
+      "value": "/tmp/reasondb.redb",
+      "required": false
+    }
+  }
+}

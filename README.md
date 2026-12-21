@@ -41,13 +41,20 @@
     <a href="https://reason-db.devdoc.sh/api-reference/introduction">API Reference</a>
 </p>
 
-<p align="center">
-    <sub>&#9888;&#65039; <strong>Alpha Release</strong> &mdash; ReasonDB is under active development. APIs and features may change. We'd love your <a href="https://github.com/reasondb/reasondb/issues">feedback</a>!</sub>
-</p>
-
 <br>
 
-<img src="./assets/banner.png" alt="Similarity is not relevance. ReasonDB replaces broken RAG & vector search." width="100%">
+<p align="center">
+    <strong>Similarity is not relevance.</strong> ReasonDB replaces vector-similarity RAG with hierarchical reasoning retrieval:<br/>
+    documents become trees, and questions walk the branches.
+</p>
+
+<p align="center">
+    <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./assets/reasondb-architecture-dark.gif">
+        <source media="(prefers-color-scheme: light)" srcset="./assets/reasondb-architecture-light.gif">
+        <img src="./assets/reasondb-architecture-dark.png" width="100%" alt="How ReasonDB works. Add documents once: ReasonDB builds a tree of sections with LLM summaries and stores the tree plus a keyword index. For every question: a keyword search finds likely sections, a decision model chooses which branches to explore, and an LLM reads the best sections and returns the answer with the path it took and a confidence score.">
+    </picture>
+</p>
 
 <br>
 
@@ -78,6 +85,7 @@ ReasonDB introduces **Hierarchical Reasoning Retrieval (HRR)**, a fundamentally 
 - [Benchmarks](#benchmarks)
 - [How It Works](#how-it-works)
 - [Quick Start](#quick-start)
+- [One-Click Cloud Deploy](#one-click-cloud-deploy)
 - [Interactive Tutorials](#interactive-tutorials)
 - [Query with RQL](#query-with-rql)
 - [Plugin Architecture](#plugin-architecture)
@@ -104,42 +112,33 @@ ReasonDB solves this by letting the LLM **reason through** your documents - not 
 
 <h2>Benchmarks</h2>
 
-Insurance REASON quality/cost on the Vercel AI Gateway (4 policy docs → **1,927** summarized nodes). Historical numbers below used the **12**-case legacy subset; the default harness now loads a **68**-case reviewable eval (`tutorials/data/insurance/eval/`) with gold section labels, abstention cases, and optional LLM-judge. Costs are **Gateway list prices** (no cache discount). Pass rate is the harness term-match bar (≥50% expected terms), not a human judgment. Benchmark REASON requests send `nocache: true` so latency is not inflated by query-cache hits (fresh matrix cells already start with an empty cache; the gpt-4o p50 of **0.94 s** in the table below is therefore not explained by cache hits within a cell).
+Insurance REASON quality/cost on the Vercel AI Gateway (4 policy docs → **1,927** summarized nodes). Eval: **68** cases (`tutorials/data/insurance/eval/insurance_reason_eval.json` — 12 legacy, 14 paraphrase, 9 abstain, 33 domain). Default LLM: **`openai/gpt-6-luna`** via Gateway. Current defaults (post [PR #58](https://github.com/brainfish-ai/ReasonDB/pull/58)): weak-evidence query expansion **ON**, ingest summary aliases **ON**, sufficiency check **OFF** (opt-in), cascade **off**, local reranker **bge-reranker-v2-m3 INT8** available. Costs are Gateway **list prices**. Pass rate is the harness term-match bar (≥50% expected terms), not a human judgment. REASON benches send `nocache: true`.
 
-### Default model: `gpt-6-luna` vs `gpt-4o` (cascade off)
+### Headline: baseline vs current defaults (68 cases)
 
-| Model | Pass | Query cost (12 cases) | Query p50 | Ingest cost (1,927 nodes) |
-|---|---|---|---|---|
-| `openai/gpt-6-luna` (default) | **11/12** | **$0.0206** | 4.50 s | **~$0.24** |
-| `openai/gpt-4o` (legacy) | **11/12** | $0.3150 | 0.94 s | ~$2.98 |
+| Config | Pass | Term recall | Gold@5 | Judge | Paraphrase | Abstain | Domain | Legacy | LLM calls | Query cost | p50 / p95 | Ingest |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Baseline (PR #58 features off) | 57/68 | 79% | 63% | 38% | 8/14 | 8/9 | — | 11/12 | 434 | $0.206 | 5.2 / 8.3 s | $0.240 |
+| **Current defaults** (expand + aliases; sufficiency off) | **63/68** | **86.9%** | **73.0%** | **47%** | **13/14** | 7/9 | **32/33** | 11/12 | 501 | $0.221 | 7.5 / 11.0 s | $0.262 |
 
-Same accuracy; luna is about **15×** cheaper on query and about **12×** cheaper on ingest, with higher latency (4.50 s vs 0.94 s p50). Source: [`RESULTS-llm-gateway-20261213T222359Z.md`](./benches/results/RESULTS-llm-gateway-20261213T222359Z.md) (also merged into later matrix files).
+Sources: [`pr58-recall-eval-2026-12-14.json`](./benches/results/pr58-recall-eval-2026-12-14.json) (baseline), [`current-defaults-2026-12-14/`](./benches/results/current-defaults-2026-12-14/) (defaults; commit `1482e20` cell A). Single run per cell — 1–2 case differences are noise; judge noise about ±6 points. Legacy case **#5** fails in all configs (expected term `dangerous` is not in the corpus; wording is “occupation, sport or pastime”).
 
-### Optional local reranker cascade (off by default)
-
-`REASONDB_RERANK_CASCADE` can score BM25 candidates with a local cross-encoder before LLM verify. Default model is **BAAI/bge-reranker-v2-m3 INT8** (~571 MB download; ~1.46 GB RSS after score; p50 **637.9 ms** for 60 candidates on CPU). Cascade confidence defaults to threshold **6.5** for v2-m3 (raw logits; calibrated on this corpus).
-
-With that calibrated setup, cascade-on does **not** beat cascade-off on a CPU-only host: escalation returns to ~50–73%, query p50 rises to ~10 s, and gpt-4o cascade-on costs more than cascade-off ($0.3789 vs $0.3150). Keep cascade off unless you have GPU / a better accept policy. Sources: [`RESULTS-llm-gateway-20261213T233921Z.md`](./benches/results/RESULTS-llm-gateway-20261213T233921Z.md), [`RERANK-calibration-v2m3.md`](./benches/results/RERANK-calibration-v2m3.md), [`RESULTS-rerank-cpu-probe.md`](./benches/results/RESULTS-rerank-cpu-probe.md).
+A Decisions-provider run (`REASONDB_DECISION_PROVIDER=decisions`, model `typesafe-ai/jev-1.14.0`) is **pending re-bench** after Gateway client fixes (user-only roles, process-wide service/caches, path-cache wiring, per-request delta stats). Earlier live-bench signal on 68 cases matched the LLM control at 61/68 with judge ~50% vs ~48% and lower p50/p95 / query cost; publish updated numbers after the next matrix run.
 
 ### Reproduce
 
 ```bash
-# LLM quality/cost matrix (needs AI_GATEWAY_API_KEY)
 export AI_GATEWAY_API_KEY=...
-./scripts/bench_llm_gateway.sh
+JUDGE=1 ./scripts/bench_llm_gateway.sh
 
-# Optional: legacy 12-case subset, spend cap, or LLM judge
-LEGACY_ONLY=1 CASE_LIMIT=12 ./scripts/bench_llm_gateway.sh
-JUDGE=1 CASE_LIMIT=20 SPEND_CAP_USD=2.00 ./scripts/bench_llm_gateway.sh
+# Reuse a prior ingest DB across cells
+SKIP_INGEST=1 INGEST_CACHE_DIR=/path/to/cache JUDGE=1 ./scripts/bench_llm_gateway.sh
 
 # Non-LLM Criterion + HTTP suite (no API key)
 ./scripts/run_benchmarks.sh
-# or: make bench / make bench-http / make bench-all
 ```
 
-REASON retrieval knobs (expansion on weak BM25 evidence, opt-in sufficiency/abstain, ingest aliases, opt-in gap-driven alias mining) are documented in [`docs/guides/configuration.mdx`](./docs/guides/configuration.mdx) (`REASONDB_QUERY_EXPAND`, `REASONDB_SUFFICIENCY_*`, `REASONDB_INGEST_ALIASES`, `REASONDB_GAP_ALIASES`, `REASONDB_GAP_QUESTIONS_PER_NODE`, `REASONDB_GAP_TOP_K`, …). Sufficiency check/retry and gap alias mining are off by default.
-
-Full methodology, historical runs, and calibration notes: [`docs/benchmarks.md`](./docs/benchmarks.md).
+Config knobs (including opt-in gap-driven alias mining: `REASONDB_GAP_ALIASES`, `REASONDB_GAP_QUESTIONS_PER_NODE`, `REASONDB_GAP_TOP_K`) are documented in [`docs/guides/configuration.mdx`](./docs/guides/configuration.mdx). Sufficiency check/retry and gap alias mining are off by default. Ablations, cascade calibration, and historical 12-case numbers: [`docs/benchmarks.md`](./docs/benchmarks.md).
 
 ### Insurance Policy Analyser — Live Demo
 
@@ -152,39 +151,36 @@ The insurance corpus above powers this tutorial app. It runs `REASON` queries an
 <h2>How It Works</h2>
 
 ```mermaid
-%%{init: {'theme': 'dark'}}%%
-flowchart TD
-    subgraph Ingestion["Ingestion Pipeline (Plugin-Driven)"]
-        A["Documents / URLs"] -->|Extractor Plugin| B["Markdown"]
-        B -->|Post-Processor Plugin| C["Cleaned Markdown"]
-        C -->|Chunker| D["Semantic Chunks"]
-        P["Pre-chunked JSON"] -->|"bypasses extract + chunk"| D
-        D --> E["Build Hierarchical Tree"]
-        E -->|Bottom-up| F["LLM Summarizes Each Node"]
+flowchart LR
+    subgraph Ingest["Add documents (once)"]
+        direction LR
+        A["1. Add documents<br/>PDF, Office, web pages"] --> B["2. Build a tree<br/>sections + LLM summaries"]
+        B --> C[("3. Store it<br/>tree + keyword index")]
     end
 
-    subgraph Search["Search & Reasoning"]
-        G["Natural Language Query"] --> G1["BM25 Candidates + Title Boost"]
-        G1 --> G2["Recursive Tree-Grep Pre-Filter"]
-        G2 --> H["LLM Ranks by Summaries + Match Signals"]
-        H -->|Selects relevant branches| I["Traverse Tree"]
-        I -->|Parallel beam search| J["Drill Into Leaf Nodes"]
+    subgraph Query["Ask questions (every query)"]
+        direction LR
+        Q1["1. Ask a question<br/>RQL via API, CLI or app"] --> Q2["2. Find likely sections<br/>keyword search (BM25)"]
+        Q2 --> Q3["3. Choose branches<br/>decision model picks which to explore"]
+        Q3 --> Q4["4. Read the best sections<br/>LLM extracts the answer"]
+        Q4 --> R["Answer + reasoning path<br/>with confidence score"]
     end
 
-    subgraph Result["Response"]
-        J --> K["Extract Answer"]
-        K --> L["Confidence Score + Reasoning Path"]
-    end
-
-    Ingestion --> Search
+    C -. "read by queries" .-> Q2
 ```
 
-1. **Extract** - Extractor plugins convert documents and URLs to Markdown (built-in: [MarkItDown](https://github.com/microsoft/markitdown))
-2. **Chunk** - Content is split into semantic chunks with heading detection — or bypass entirely with pre-chunked JSON via `/ingest/chunks`
-3. **Build Tree** - Chunks are organized into a hierarchical tree structure, preserving per-chunk metadata (page numbers, line ranges, custom attributes)
-4. **Summarize** - LLM generates summaries for each node (bottom-up); pre-supplied summaries are used as-is
-5. **Search** - 4-phase pipeline: BM25 candidate selection → recursive tree-grep filtering → LLM summary ranking → parallel beam-search traversal
-6. **Return** - Relevant content with extracted answers, confidence scores, and the full reasoning path
+**Add documents (once)**
+
+1. **Add documents** - Extractor plugins turn PDFs, Office files and URLs into Markdown (built-in: [MarkItDown](https://github.com/microsoft/markitdown)); pre-chunked JSON can skip this via `/ingest/chunks`
+2. **Build a tree** - Content is chunked into sections and organized into a hierarchical tree; an LLM writes a summary for each node (bottom-up), keeping per-chunk metadata such as page numbers and line ranges
+3. **Store it** - The tree is saved in the embedded store alongside a keyword (BM25) index
+
+**Ask questions (every query)**
+
+1. **Ask a question** - Send an RQL `REASON` query through the HTTP API, CLI or desktop client
+2. **Find likely sections** - Keyword search picks candidate documents and sections; weak evidence triggers an LLM query expansion, and a structural filter plus summary ranking narrows the list
+3. **Choose branches** - A decision model chooses which branches of the tree to explore (falling back to the LLM if needed), using parallel beam search
+4. **Read the best sections** - An LLM reads the selected leaves and extracts the answer, returned with a confidence score and the full reasoning path
 
 <h2>Quick Start</h2>
 
@@ -278,8 +274,15 @@ Built-in defaults (override with `REASONDB_MODEL`):
 | `REASONDB_LLM_PROVIDER` | `openai`, `anthropic`, `gemini`, `cohere`, `glm`, `kimi`, `ollama`, `vertex`, `bedrock`, or **`gateway`** |
 | `REASONDB_LLM_API_KEY` | API key for most providers |
 | `AI_GATEWAY_API_KEY` | Preferred key for `gateway` (then `VERCEL_TEAM_TOKEN`, then `REASONDB_LLM_API_KEY`) |
-| `REASONDB_MODEL` | Optional model override (Gateway uses provider-prefixed ids, e.g. `openai/gpt-4o`) |
+| `REASONDB_MODEL` | Optional model override (Gateway uses provider-prefixed ids, e.g. `openai/gpt-6-luna`) |
 | `REASONDB_CHUNK_STRATEGY` | Ingest chunking; default **`markdown_aware`** (`agentic` is opt-in) |
+| `REASONDB_DECISION_PROVIDER` | `decisions` (default) or `llm`: route traversal / sufficiency / expand-gate to a Decisions model via the AI Gateway (same `AI_GATEWAY_API_KEY`); falls back to the LLM path on errors/refusals or missing credentials |
+| `REASONDB_DECISION_MODEL` | Decisions model id (default `typesafe-ai/jev-1.14.0`) |
+| `REASONDB_DECISION_CONCURRENCY` | Max concurrent decision requests (default `8`) |
+| `REASONDB_SPECULATIVE_EXPANSION` | Start expansion while the expand-gate is in flight (default off) |
+| `REASONDB_DECISION_CACHE` / `REASONDB_PATH_CACHE` | Decision-answer cache (default on) / reasoning-path cache (default off) |
+
+See [Configuration](docs/guides/configuration.mdx) for per-step toggles, thresholds, and cache sizing.
 
 Example with Vercel AI Gateway:
 
@@ -317,18 +320,37 @@ make docker-down-v    # Stop and remove data volume
 make docker-ps        # Check health status
 ```
 
-#### ReasonDB Web UI (Rust)
+#### Cluster Console (Web UI)
 
-The primary browser UI is a Rust Axum app (`crates/reasondb-webui`). It talks to a running ReasonDB server over HTTP.
+The Cluster Console is a Rust Axum app (`crates/reasondb-webui`). It talks to a running ReasonDB server over HTTP (default **http://127.0.0.1:5173**).
 
 ```bash
 # Terminal 1 — server
 reasondb serve --host 127.0.0.1 --port 4444
 
-# Terminal 2 — Rust web UI (default http://127.0.0.1:5173)
+# Terminal 2 — Cluster Console
 make client-dev
-# or: cargo run -p reasondb-webui -- --api-url http://127.0.0.1:4444
+# or: cargo run -p reasondb-webui
+# Env: REASONDB_URL, REASONDB_UI_HOST, REASONDB_UI_PORT, REASONDB_API_KEY
 ```
+
+The published Docker image includes both `reasondb-server` and `reasondb-webui`. Cloud templates run them as two containers from `brainfishai/reasondb:latest`.
+
+#### One-Click Cloud Deploy
+
+Launch ReasonDB in your own cloud account. Templates live under `deploy/`.
+
+| Cloud | What you get | Deploy |
+|-------|--------------|--------|
+| **AWS** | EC2 + EBS (standalone or 3-node cluster) + Cluster Console | [![Launch Stack](https://cdn.rawgit.com/buildkite/cloudformation-launch-stack-button-svg/master/launch-stack.svg)](https://console.aws.amazon.com/cloudformation/home#/stacks/create/review?stackName=reasondb&templateURL=https://raw.githubusercontent.com/brainfish-ai/ReasonDB/main/deploy/aws/cloudformation/reasondb.yaml) |
+| **GCP** | Cloud Run API (single port; ephemeral storage) | [![Run on Google Cloud](https://deploy.cloud.run/button.svg)](https://deploy.cloud.run/?git_repo=https://github.com/brainfish-ai/ReasonDB&dir=deploy/gcp/cloud-run) |
+| **Azure** | Container Instances (API + Console) + Azure Files | [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fbrainfish-ai%2FReasonDB%2Fmain%2Fdeploy%2Fazure%2Fazuredeploy.json) |
+
+- AWS template: `deploy/aws/cloudformation/reasondb.yaml`
+- GCP Cloud Run: `deploy/gcp/cloud-run/` — [deploy button URL](https://deploy.cloud.run/?git_repo=https://github.com/brainfish-ai/ReasonDB&dir=deploy/gcp/cloud-run)
+- Azure ARM: `deploy/azure/azuredeploy.json` — [portal deploy URL](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fbrainfish-ai%2FReasonDB%2Fmain%2Fdeploy%2Fazure%2Fazuredeploy.json)
+
+For Terraform/Pulumi VM deploys, see [docs/guides/deployment](docs/guides/deployment/overview.mdx).
 
 #### ReasonDB Desktop App (optional Tauri)
 

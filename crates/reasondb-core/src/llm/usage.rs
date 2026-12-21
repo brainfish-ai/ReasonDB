@@ -52,6 +52,8 @@ pub enum LlmCallKind {
     Summarize,
     Chunk,
     Decompose,
+    /// Vercel AI Gateway Decisions API (`POST /v1/decisions`).
+    Decision,
     Other,
 }
 
@@ -66,6 +68,7 @@ impl LlmCallKind {
             Self::Summarize => "summarize",
             Self::Chunk => "chunk",
             Self::Decompose => "decompose",
+            Self::Decision => "decision",
             Self::Other => "other",
         }
     }
@@ -168,6 +171,15 @@ impl PriceTable {
         // Kimi — approximate; override in config for accuracy
         insert(&mut prices, "kimi-k3", 0.60, 2.50);
         insert(&mut prices, "kimi-k3.1-pro", 1.00, 4.00);
+        // Gateway Decisions models (input-priced; decisions emit ~0 output tokens)
+        insert(&mut prices, "typesafe-ai/jev-1.14.0", 0.042, 0.0);
+        insert(&mut prices, "jev-1.14.0", 0.042, 0.0);
+        insert(&mut prices, "openai/gpt-6-luna-decisions", 0.10, 0.0);
+        insert(&mut prices, "gpt-6-luna-decisions", 0.10, 0.0);
+        // Flat per-request models: encoded as $0.001 per 1 "input token" unit
+        // (DecisionsClient records TokenUsage::new(1, 0) for these).
+        insert(&mut prices, "parallel/parallel-decisions-fast", 1000.0, 0.0);
+        insert(&mut prices, "parallel-decisions-fast", 1000.0, 0.0);
         Self { prices }
     }
 

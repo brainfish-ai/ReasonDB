@@ -43,6 +43,7 @@ impl NodeStore {
             update_table_count_in_txn(&write_txn, &doc.table_id, 1, doc.total_nodes as i64)?;
         }
         write_txn.commit().map_err(StorageError::from)?;
+        crate::decisions::invalidate_shared_path_cache();
         Ok(())
     }
 
@@ -110,6 +111,7 @@ impl NodeStore {
             }
         }
         write_txn.commit().map_err(StorageError::from)?;
+        crate::decisions::invalidate_shared_path_cache();
         Ok(())
     }
 
@@ -140,6 +142,7 @@ impl NodeStore {
                 .map_err(|e| StorageError::TableError(e.to_string()))?;
         }
         write_txn.commit().map_err(StorageError::from)?;
+        crate::decisions::invalidate_shared_path_cache();
         Ok(true)
     }
 

@@ -1,0 +1,685 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  ReasonDB one-click deploy — standalone API + Cluster Console, or a 3-node
+  Raft cluster. Uses brainfishai/reasondb:latest (server + reasondb-webui).
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Deployment
+        Parameters:
+          - DeploymentMode
+          - InstanceType
+          - VolumeSize
+          - KeyName
+          - AllowedCidr
+          - LatestAmiId
+      - Label:
+          default: Authentication
+        Parameters:
+          - AuthEnabled
+          - MasterKey
+          - ApiKey
+      - Label:
+          default: LLM (optional seed)
+        Parameters:
+          - LlmProvider
+          - LlmApiKey
+          - LlmModel
+          - LlmBaseUrl
+    ParameterLabels:
+      DeploymentMode:
+        default: Deployment mode
+      KeyName:
+        default: SSH key pair (optional)
+      AllowedCidr:
+        default: Allowed CIDR
+      AuthEnabled:
+        default: Enable API auth
+      MasterKey:
+        default: Master key
+      ApiKey:
+        default: Console / API key
+      LlmProvider:
+        default: LLM provider
+      LlmApiKey:
+        default: LLM API key
+      LlmModel:
+        default: LLM model override
+      LlmBaseUrl:
+        default: LLM base URL
+
+Parameters:
+  DeploymentMode:
+    Type: String
+    Default: standalone
+    AllowedValues:
+      - standalone
+      - cluster-3node
+    Description: standalone = 1 EC2 with API + Cluster Console. cluster-3node = 3-node Raft cluster (node1 has public EIP).
+
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    Description: EC2 instance type
+
+  VolumeSize:
+    Type: Number
+    Default: 20
+    MinValue: 8
+    MaxValue: 1024
+    Description: EBS data volume size in GiB (mounted at /data)
+
+  KeyName:
+    Type: String
+    Default: ''
+    Description: Optional EC2 key pair name for SSH (leave empty to disable SSH key login)
+
+  AllowedCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+    ConstraintDescription: Must be a valid IPv4 CIDR (e.g. 1.2.3.4/32 or 0.0.0.0/0)
+    Description: CIDR allowed to reach SSH, API (4444), Cluster Console (5173), and Raft (4445)
+
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI via SSM (Amazon Linux 2023 by default)
+
+  AuthEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Set REASONDB_AUTH_ENABLED on the server
+
+  MasterKey:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: REASONDB_MASTER_KEY (admin bypass key when auth is enabled)
+
+  ApiKey:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Optional REASONDB_API_KEY for Cluster Console (defaults to MasterKey when empty)
+
+  LlmProvider:
+    Type: String
+    Default: ''
+    Description: Optional LLM provider seed (openai, anthropic, gemini, gateway, …)
+
+  LlmApiKey:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Optional LLM API key seed
+
+  LlmModel:
+    Type: String
+    Default: ''
+    Description: Optional model override (leave empty for provider default)
+
+  LlmBaseUrl:
+    Type: String
+    Default: ''
+    Description: Optional custom LLM base URL
+
+Conditions:
+  IsCluster: !Equals [!Ref DeploymentMode, cluster-3node]
+  IsStandalone: !Equals [!Ref DeploymentMode, standalone]
+  HasKeyName: !Not [!Equals [!Ref KeyName, '']]
+
+Resources:
+  # ── Networking ────────────────────────────────────────────────────────────
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-vpc'
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-igw'
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.42.1.0/24
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public'
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public-rt'
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ReasonDB API, Cluster Console, SSH, and Raft
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref AllowedCidr
+          Description: SSH
+        - IpProtocol: tcp
+          FromPort: 4444
+          ToPort: 4444
+          CidrIp: !Ref AllowedCidr
+          Description: ReasonDB API
+        - IpProtocol: tcp
+          FromPort: 5173
+          ToPort: 5173
+          CidrIp: !Ref AllowedCidr
+          Description: Cluster Console
+        - IpProtocol: tcp
+          FromPort: 4445
+          ToPort: 4445
+          CidrIp: !Ref AllowedCidr
+          Description: Raft (cluster)
+        - IpProtocol: tcp
+          FromPort: 4444
+          ToPort: 4445
+          CidrIp: 10.42.0.0/16
+          Description: Intra-VPC API and Raft
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-sg'
+
+  # ── Standalone ────────────────────────────────────────────────────────────
+  StandaloneInstance:
+    Type: AWS::EC2::Instance
+    Condition: IsStandalone
+    DependsOn: AttachGateway
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !If [HasKeyName, !Ref KeyName, !Ref 'AWS::NoValue']
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds:
+        - !Ref SecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          exec > >(tee /var/log/reasondb-userdata.log) 2>&1
+
+          dnf install -y docker
+          systemctl enable --now docker
+
+          EBS_DEV=""
+          for i in $(seq 1 24); do
+            if [ -b /dev/nvme1n1 ]; then EBS_DEV=/dev/nvme1n1; break
+            elif [ -b /dev/xvdf ]; then EBS_DEV=/dev/xvdf; break
+            fi
+            sleep 5
+          done
+
+          if [ -n "$EBS_DEV" ]; then
+            if ! blkid "$EBS_DEV" | grep -q ext4; then
+              mkfs.ext4 -F "$EBS_DEV"
+            fi
+            mkdir -p /data
+            mount "$EBS_DEV" /data
+            BLKID=$(blkid -s UUID -o value "$EBS_DEV")
+            echo "UUID=$BLKID /data ext4 defaults,nofail 0 2" >> /etc/fstab
+          else
+            mkdir -p /data
+            echo "WARNING: data volume not found; using root disk /data" >&2
+          fi
+
+          IMAGE=brainfishai/reasondb:latest
+          docker pull "$IMAGE"
+          docker network create reasondb-net || true
+
+          CONSOLE_KEY='${ApiKey}'
+          if [ -z "$CONSOLE_KEY" ]; then CONSOLE_KEY='${MasterKey}'; fi
+
+          docker run -d \
+            --name reasondb \
+            --restart unless-stopped \
+            --network reasondb-net \
+            -p 4444:4444 \
+            -v /data:/data \
+            -e REASONDB_HOST=0.0.0.0 \
+            -e REASONDB_PORT=4444 \
+            -e REASONDB_PATH=/data/reasondb.redb \
+            -e REASONDB_LLM_PROVIDER='${LlmProvider}' \
+            -e REASONDB_LLM_API_KEY='${LlmApiKey}' \
+            -e REASONDB_MODEL='${LlmModel}' \
+            -e REASONDB_LLM_BASE_URL='${LlmBaseUrl}' \
+            -e REASONDB_AUTH_ENABLED='${AuthEnabled}' \
+            -e REASONDB_MASTER_KEY='${MasterKey}' \
+            "$IMAGE"
+
+          docker run -d \
+            --name reasondb-console \
+            --restart unless-stopped \
+            --network reasondb-net \
+            --no-healthcheck \
+            -p 5173:5173 \
+            -e REASONDB_URL=http://reasondb:4444 \
+            -e REASONDB_UI_HOST=0.0.0.0 \
+            -e REASONDB_UI_PORT=5173 \
+            -e REASONDB_API_KEY="$CONSOLE_KEY" \
+            "$IMAGE" reasondb-webui
+
+  StandaloneDataVolume:
+    Type: AWS::EC2::Volume
+    Condition: IsStandalone
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Size: !Ref VolumeSize
+      VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-data'
+
+  StandaloneVolumeAttachment:
+    Type: AWS::EC2::VolumeAttachment
+    Condition: IsStandalone
+    Properties:
+      Device: /dev/xvdf
+      InstanceId: !Ref StandaloneInstance
+      VolumeId: !Ref StandaloneDataVolume
+
+  StandaloneEIP:
+    Type: AWS::EC2::EIP
+    Condition: IsStandalone
+    DependsOn: AttachGateway
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-eip'
+
+  StandaloneEIPAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Condition: IsStandalone
+    Properties:
+      AllocationId: !GetAtt StandaloneEIP.AllocationId
+      InstanceId: !Ref StandaloneInstance
+
+  # ── Cluster (3 nodes; fixed private IPs for Raft bootstrap) ───────────────
+  # Design: node1 is the bootstrap leader with a public EIP for API + Cluster
+  # Console. Nodes 2/3 use host networking and private IPs for Raft.
+  # Membership: node1@10.42.1.11:4445,node2@10.42.1.12:4445,node3@10.42.1.13:4445
+  ClusterNode1:
+    Type: AWS::EC2::Instance
+    Condition: IsCluster
+    DependsOn: AttachGateway
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !If [HasKeyName, !Ref KeyName, !Ref 'AWS::NoValue']
+      SubnetId: !Ref PublicSubnet
+      PrivateIpAddress: 10.42.1.11
+      SecurityGroupIds:
+        - !Ref SecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          exec > >(tee /var/log/reasondb-userdata.log) 2>&1
+
+          dnf install -y docker
+          systemctl enable --now docker
+
+          EBS_DEV=""
+          for i in $(seq 1 24); do
+            if [ -b /dev/nvme1n1 ]; then EBS_DEV=/dev/nvme1n1; break
+            elif [ -b /dev/xvdf ]; then EBS_DEV=/dev/xvdf; break
+            fi
+            sleep 5
+          done
+          if [ -n "$EBS_DEV" ]; then
+            if ! blkid "$EBS_DEV" | grep -q ext4; then mkfs.ext4 -F "$EBS_DEV"; fi
+            mkdir -p /data
+            mount "$EBS_DEV" /data
+            BLKID=$(blkid -s UUID -o value "$EBS_DEV")
+            echo "UUID=$BLKID /data ext4 defaults,nofail 0 2" >> /etc/fstab
+          else
+            mkdir -p /data
+          fi
+
+          IMAGE=brainfishai/reasondb:latest
+          docker pull "$IMAGE"
+
+          MEMBERS='node1@10.42.1.11:4445,node2@10.42.1.12:4445,node3@10.42.1.13:4445'
+          CONSOLE_KEY='${ApiKey}'
+          if [ -z "$CONSOLE_KEY" ]; then CONSOLE_KEY='${MasterKey}'; fi
+
+          # Host networking so Raft binds on the instance private IP.
+          docker run -d \
+            --name reasondb \
+            --restart unless-stopped \
+            --network host \
+            -v /data:/data \
+            -e REASONDB_HOST=0.0.0.0 \
+            -e REASONDB_PORT=4444 \
+            -e REASONDB_PATH=/data/reasondb.redb \
+            -e REASONDB_CLUSTER_ENABLED=true \
+            -e REASONDB_NODE_ID=node1 \
+            -e REASONDB_CLUSTER_NAME=reasondb-cluster \
+            -e REASONDB_RAFT_ADDR=10.42.1.11:4445 \
+            -e REASONDB_CLUSTER_MEMBERS="$MEMBERS" \
+            -e REASONDB_LLM_PROVIDER='${LlmProvider}' \
+            -e REASONDB_LLM_API_KEY='${LlmApiKey}' \
+            -e REASONDB_MODEL='${LlmModel}' \
+            -e REASONDB_LLM_BASE_URL='${LlmBaseUrl}' \
+            -e REASONDB_AUTH_ENABLED='${AuthEnabled}' \
+            -e REASONDB_MASTER_KEY='${MasterKey}' \
+            "$IMAGE"
+
+          docker run -d \
+            --name reasondb-console \
+            --restart unless-stopped \
+            --network host \
+            --no-healthcheck \
+            -e REASONDB_URL=http://127.0.0.1:4444 \
+            -e REASONDB_UI_HOST=0.0.0.0 \
+            -e REASONDB_UI_PORT=5173 \
+            -e REASONDB_API_KEY="$CONSOLE_KEY" \
+            "$IMAGE" reasondb-webui
+
+  ClusterNode2:
+    Type: AWS::EC2::Instance
+    Condition: IsCluster
+    DependsOn: AttachGateway
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !If [HasKeyName, !Ref KeyName, !Ref 'AWS::NoValue']
+      SubnetId: !Ref PublicSubnet
+      PrivateIpAddress: 10.42.1.12
+      SecurityGroupIds:
+        - !Ref SecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          exec > >(tee /var/log/reasondb-userdata.log) 2>&1
+
+          dnf install -y docker
+          systemctl enable --now docker
+
+          EBS_DEV=""
+          for i in $(seq 1 24); do
+            if [ -b /dev/nvme1n1 ]; then EBS_DEV=/dev/nvme1n1; break
+            elif [ -b /dev/xvdf ]; then EBS_DEV=/dev/xvdf; break
+            fi
+            sleep 5
+          done
+          if [ -n "$EBS_DEV" ]; then
+            if ! blkid "$EBS_DEV" | grep -q ext4; then mkfs.ext4 -F "$EBS_DEV"; fi
+            mkdir -p /data
+            mount "$EBS_DEV" /data
+            BLKID=$(blkid -s UUID -o value "$EBS_DEV")
+            echo "UUID=$BLKID /data ext4 defaults,nofail 0 2" >> /etc/fstab
+          else
+            mkdir -p /data
+          fi
+
+          IMAGE=brainfishai/reasondb:latest
+          docker pull "$IMAGE"
+
+          MEMBERS='node1@10.42.1.11:4445,node2@10.42.1.12:4445,node3@10.42.1.13:4445'
+          docker run -d \
+            --name reasondb \
+            --restart unless-stopped \
+            --network host \
+            -v /data:/data \
+            -e REASONDB_HOST=0.0.0.0 \
+            -e REASONDB_PORT=4444 \
+            -e REASONDB_PATH=/data/reasondb.redb \
+            -e REASONDB_CLUSTER_ENABLED=true \
+            -e REASONDB_NODE_ID=node2 \
+            -e REASONDB_CLUSTER_NAME=reasondb-cluster \
+            -e REASONDB_RAFT_ADDR=10.42.1.12:4445 \
+            -e REASONDB_CLUSTER_MEMBERS="$MEMBERS" \
+            -e REASONDB_LLM_PROVIDER='${LlmProvider}' \
+            -e REASONDB_LLM_API_KEY='${LlmApiKey}' \
+            -e REASONDB_MODEL='${LlmModel}' \
+            -e REASONDB_LLM_BASE_URL='${LlmBaseUrl}' \
+            -e REASONDB_AUTH_ENABLED='${AuthEnabled}' \
+            -e REASONDB_MASTER_KEY='${MasterKey}' \
+            "$IMAGE"
+
+  ClusterNode3:
+    Type: AWS::EC2::Instance
+    Condition: IsCluster
+    DependsOn: AttachGateway
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !If [HasKeyName, !Ref KeyName, !Ref 'AWS::NoValue']
+      SubnetId: !Ref PublicSubnet
+      PrivateIpAddress: 10.42.1.13
+      SecurityGroupIds:
+        - !Ref SecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          exec > >(tee /var/log/reasondb-userdata.log) 2>&1
+
+          dnf install -y docker
+          systemctl enable --now docker
+
+          EBS_DEV=""
+          for i in $(seq 1 24); do
+            if [ -b /dev/nvme1n1 ]; then EBS_DEV=/dev/nvme1n1; break
+            elif [ -b /dev/xvdf ]; then EBS_DEV=/dev/xvdf; break
+            fi
+            sleep 5
+          done
+          if [ -n "$EBS_DEV" ]; then
+            if ! blkid "$EBS_DEV" | grep -q ext4; then mkfs.ext4 -F "$EBS_DEV"; fi
+            mkdir -p /data
+            mount "$EBS_DEV" /data
+            BLKID=$(blkid -s UUID -o value "$EBS_DEV")
+            echo "UUID=$BLKID /data ext4 defaults,nofail 0 2" >> /etc/fstab
+          else
+            mkdir -p /data
+          fi
+
+          IMAGE=brainfishai/reasondb:latest
+          docker pull "$IMAGE"
+
+          MEMBERS='node1@10.42.1.11:4445,node2@10.42.1.12:4445,node3@10.42.1.13:4445'
+          docker run -d \
+            --name reasondb \
+            --restart unless-stopped \
+            --network host \
+            -v /data:/data \
+            -e REASONDB_HOST=0.0.0.0 \
+            -e REASONDB_PORT=4444 \
+            -e REASONDB_PATH=/data/reasondb.redb \
+            -e REASONDB_CLUSTER_ENABLED=true \
+            -e REASONDB_NODE_ID=node3 \
+            -e REASONDB_CLUSTER_NAME=reasondb-cluster \
+            -e REASONDB_RAFT_ADDR=10.42.1.13:4445 \
+            -e REASONDB_CLUSTER_MEMBERS="$MEMBERS" \
+            -e REASONDB_LLM_PROVIDER='${LlmProvider}' \
+            -e REASONDB_LLM_API_KEY='${LlmApiKey}' \
+            -e REASONDB_MODEL='${LlmModel}' \
+            -e REASONDB_LLM_BASE_URL='${LlmBaseUrl}' \
+            -e REASONDB_AUTH_ENABLED='${AuthEnabled}' \
+            -e REASONDB_MASTER_KEY='${MasterKey}' \
+            "$IMAGE"
+
+  ClusterDataVolume1:
+    Type: AWS::EC2::Volume
+    Condition: IsCluster
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Size: !Ref VolumeSize
+      VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-data-node1'
+
+  ClusterDataVolume2:
+    Type: AWS::EC2::Volume
+    Condition: IsCluster
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Size: !Ref VolumeSize
+      VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-data-node2'
+
+  ClusterDataVolume3:
+    Type: AWS::EC2::Volume
+    Condition: IsCluster
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Size: !Ref VolumeSize
+      VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-data-node3'
+
+  ClusterVolumeAttachment1:
+    Type: AWS::EC2::VolumeAttachment
+    Condition: IsCluster
+    Properties:
+      Device: /dev/xvdf
+      InstanceId: !Ref ClusterNode1
+      VolumeId: !Ref ClusterDataVolume1
+
+  ClusterVolumeAttachment2:
+    Type: AWS::EC2::VolumeAttachment
+    Condition: IsCluster
+    Properties:
+      Device: /dev/xvdf
+      InstanceId: !Ref ClusterNode2
+      VolumeId: !Ref ClusterDataVolume2
+
+  ClusterVolumeAttachment3:
+    Type: AWS::EC2::VolumeAttachment
+    Condition: IsCluster
+    Properties:
+      Device: /dev/xvdf
+      InstanceId: !Ref ClusterNode3
+      VolumeId: !Ref ClusterDataVolume3
+
+  ClusterEIP:
+    Type: AWS::EC2::EIP
+    Condition: IsCluster
+    DependsOn: AttachGateway
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-eip-node1'
+
+  ClusterEIPAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Condition: IsCluster
+    Properties:
+      AllocationId: !GetAtt ClusterEIP.AllocationId
+      InstanceId: !Ref ClusterNode1
+
+Outputs:
+  DeploymentMode:
+    Description: Selected deployment mode
+    Value: !Ref DeploymentMode
+
+  ApiUrl:
+    Description: ReasonDB HTTP API URL
+    Value: !Sub
+      - 'http://${PublicIp}:4444'
+      - PublicIp: !If [IsStandalone, !Ref StandaloneEIP, !Ref ClusterEIP]
+
+  ClusterConsoleUrl:
+    Description: Cluster Console (reasondb-webui) URL
+    Value: !Sub
+      - 'http://${PublicIp}:5173'
+      - PublicIp: !If [IsStandalone, !Ref StandaloneEIP, !Ref ClusterEIP]
+
+  StackName:
+    Description: CloudFormation stack name
+    Value: !Ref AWS::StackName
+
+  StackRegion:
+    Description: AWS region
+    Value: !Ref AWS::Region
+
+  ClusterPrivateIps:
+    Condition: IsCluster
+    Description: Private IPs used for Raft membership (node1, node2, node3)
+    Value: 10.42.1.11,10.42.1.12,10.42.1.13
+
+  Image:
+    Description: Docker image
+    Value: brainfishai/reasondb:latest
