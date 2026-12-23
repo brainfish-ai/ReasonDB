@@ -1,6 +1,6 @@
-import { useState, useEffect, useCallback } from 'react'
-import { Gear, FloppyDisk, ArrowCounterClockwise, CircleNotch, CheckCircle, WarningCircle, Plugs } from '@phosphor-icons/react'
-import { cn } from '@/lib/utils'
+import { useState, useEffect, useCallback, useId, type ReactNode } from 'react'
+import { CheckCircle, CircleNotch, WarningCircle } from '@phosphor-icons/react'
+import { formatDuration } from '@/lib/format'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { getClient, createClientFromConnection, setClient, type LlmModelConfig, type LlmSettings as LlmSettingsType, type LlmTestStatus, type ChunkStrategy } from '@/lib/api'
 import { useLlmHealthStore } from '@/stores/llmHealthStore'
@@ -11,17 +11,22 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/Select'
+import { Button } from '@/components/ui/Button'
+import { EmptyState } from '@/components/ui/EmptyState'
+import { Input } from '@/components/ui/Input'
+import { Label } from '@/components/ui/Label'
+import { Notice } from '@/components/ui/Notice'
 
 const CHUNK_STRATEGIES: { value: ChunkStrategy; label: string; description: string }[] = [
   {
     value: 'agentic',
-    label: 'Agentic (LLM-Guided)',
-    description: 'Uses the Ingestion LLM to decide which lines belong together. Produces the most semantically coherent chunks. Falls back to Markdown-Aware if no LLM is configured.',
+    label: 'Agentic (default)',
+    description: 'The ingestion LLM decides which lines belong together. Falls back to Markdown structure when no LLM is configured.',
   },
   {
     value: 'markdown_aware',
-    label: 'Markdown-Aware',
-    description: 'Splits at CommonMark structural boundaries (headings, paragraphs, code blocks). Deterministic, no LLM required.',
+    label: 'Markdown structure',
+    description: 'Splits at headings, paragraphs, and code blocks. Gives the same result every time and needs no LLM.',
   },
 ]
 
@@ -167,11 +172,23 @@ function isMaskedKey(key: string): boolean {
   return key === '****' || /^.{4}\.\.\..{4}$/.test(key)
 }
 
+function Field({ id, label, hint, children }: { id: string; label: string; hint?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="grid gap-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      {children}
+      {hint && <p className="text-xs leading-4 text-overlay-0">{hint}</p>}
+    </div>
+  )
+}
+
 function ModelSelect({
+  id,
   provider,
   value,
   onChange,
 }: {
+  id: string
   provider: string
   value?: string
   onChange: (model: string | undefined) => void
@@ -179,25 +196,18 @@ function ModelSelect({
   const models = PROVIDER_MODELS[provider] ?? []
   const isKnown = !!value && models.some((m) => m.value === value)
   const [isCustom, setIsCustom] = useState(!isKnown && !!value)
-  const [customText, setCustomText] = useState(!isKnown && value ? value : '')
 
-  const selectValue = isCustom ? CUSTOM_MODEL_VALUE : (value ?? '')
-
-  const handleSelect = (v: string) => {
-    if (v === CUSTOM_MODEL_VALUE) {
-      setIsCustom(true)
-      onChange(customText || undefined)
-    } else {
-      setIsCustom(false)
-      onChange(v || undefined)
-    }
+  const handleSelect = (selected: string) => {
+    const custom = selected === CUSTOM_MODEL_VALUE
+    setIsCustom(custom)
+    if (!custom) onChange(selected || undefined)
   }
 
   return (
-    <div className="space-y-2">
-      <Select value={selectValue} onValueChange={handleSelect}>
-        <SelectTrigger className="w-full">
-          <SelectValue placeholder="Select a model…" />
+    <>
+      <Select value={isCustom ? CUSTOM_MODEL_VALUE : (value ?? '')} onValueChange={handleSelect}>
+        <SelectTrigger id={id}>
+          <SelectValue placeholder="Select a model" />
         </SelectTrigger>
         <SelectContent>
           {models.map((m) => (
@@ -205,26 +215,76 @@ function ModelSelect({
               {m.label}
             </SelectItem>
           ))}
-          <SelectItem value={CUSTOM_MODEL_VALUE}>Custom…</SelectItem>
+          <SelectItem value={CUSTOM_MODEL_VALUE}>Custom</SelectItem>
         </SelectContent>
       </Select>
       {isCustom && (
-        <input
-          type="text"
-          value={customText}
-          onChange={(e) => {
-            setCustomText(e.target.value)
-            onChange(e.target.value || undefined)
-          }}
-          placeholder="Enter model name"
+        <Input
+          aria-label="Custom model name"
+          value={value ?? ''}
+          onChange={(e) => onChange(e.target.value || undefined)}
+          placeholder="Model name"
+          className="font-mono text-[13px]"
           autoFocus
-          className={cn(
-            'w-full h-9 rounded-md border border-border bg-surface-0 px-3 py-2 text-sm',
-            'placeholder:text-overlay-0 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2'
-          )}
         />
       )}
-    </div>
+    </>
+  )
+}
+
+function ApiKeyField({
+  id,
+  label,
+  placeholder,
+  value,
+  onChange,
+}: {
+  id: string
+  label: string
+  placeholder: string
+  value?: string
+  onChange: (key: string | undefined) => void
+}) {
+  const isSaved = !!value && isMaskedKey(value)
+  // The server only returns a masked key. Keep it, so clearing the field goes back to "unchanged".
+  const [savedKey, setSavedKey] = useState<string>()
+
+  const handleChange = (text: string) => {
+    if (isSaved) setSavedKey(value)
+    onChange(text || (isSaved ? value : savedKey))
+  }
+
+  const handleRemove = () => {
+    setSavedKey(undefined)
+    onChange(undefined)
+  }
+
+  return (
+    <Field
+      id={id}
+      label={label}
+      hint={
+        isSaved && (
+          <>
+            A key is saved. Type to replace it, or{' '}
+            <button type="button" onClick={handleRemove} className="rounded-sm text-subtext-0 underline underline-offset-2">
+              remove it
+            </button>
+            .
+          </>
+        )
+      }
+    >
+      <Input
+        id={id}
+        type="password"
+        autoComplete="off"
+        value={isSaved ? '' : (value ?? '')}
+        onChange={(e) => handleChange(e.target.value)}
+        placeholder={isSaved ? value : placeholder}
+        className="font-mono text-[13px]"
+      />
+    </Field>
   )
 }
 
@@ -246,7 +306,7 @@ function extractErrorMessage(raw: string): string {
       // Generic shape: { message: "..." }
       if (json?.message) return json.message
     } catch {
-      // not valid JSON — fall through
+      // Not valid JSON. Use the text instead.
     }
   }
   // Strip well-known prefixes to shorten the text
@@ -257,45 +317,46 @@ function extractErrorMessage(raw: string): string {
     .trim()
 }
 
-function StatusBadge({ status, testing }: { status?: LlmTestStatus; testing: boolean }) {
-  if (testing) {
-    return (
-      <span className="inline-flex items-center gap-1 text-xs text-overlay-0">
-        <CircleNotch size={12} className="animate-spin" />
-        Testing…
-      </span>
-    )
-  }
-  if (!status) return null
-  if (status.ok) {
-    return (
-      <span className="inline-flex items-center gap-1 text-xs text-green">
-        <CheckCircle size={14} weight="fill" />
-        Connected{status.latency_ms != null && ` (${status.latency_ms}ms)`}
-      </span>
-    )
-  }
+function TestStatus({ status, testing }: { status?: LlmTestStatus; testing: boolean }) {
+  if (!testing && !status) return null
   return (
-    <span className="inline-flex items-center gap-1 text-xs text-peach">
-      <WarningCircle size={14} weight="fill" />
-      Unhealthy
+    <span className="flex items-center gap-1.5 text-xs tabular-nums text-overlay-0" role="status">
+      {testing ? (
+        <>
+          <CircleNotch size={14} className="animate-spin" aria-hidden="true" />
+          Testing
+        </>
+      ) : status?.ok ? (
+        <>
+          <CheckCircle size={14} className="text-query" aria-hidden="true" />
+          Connected{status.latency_ms != null && `, ${formatDuration(status.latency_ms)}`}
+        </>
+      ) : (
+        <>
+          <WarningCircle size={14} className="text-red" aria-hidden="true" />
+          Test failed
+        </>
+      )}
     </span>
   )
 }
 
 function ModelConfigForm({
   label,
+  description,
   config,
   onChange,
   status,
   testing,
 }: {
   label: string
+  description: string
   config: LlmModelConfig
   onChange: (config: LlmModelConfig) => void
   status?: LlmTestStatus
   testing: boolean
 }) {
+  const id = useId()
   const isOllama = config.provider === 'ollama'
   const isVertex = config.provider === 'vertex'
   const isBedrock = config.provider === 'bedrock'
@@ -317,17 +378,17 @@ function ModelConfigForm({
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-text uppercase tracking-wide">{label}</h3>
-        <StatusBadge status={status} testing={testing} />
+    <section>
+      <div className="flex items-baseline justify-between gap-4">
+        <h3 className="text-sm font-semibold text-text">{label}</h3>
+        <TestStatus status={status} testing={testing} />
       </div>
+      <p className="mt-0.5 text-[13px] leading-5 text-overlay-0">{description}</p>
 
-      <div className="space-y-3">
-        <div>
-          <label className="block text-xs font-medium text-subtext-0 mb-1">Provider</label>
+      <div className="mt-4 space-y-4">
+        <Field id={`${id}-provider`} label="Provider">
           <Select value={config.provider} onValueChange={(v) => update({ provider: v })}>
-            <SelectTrigger className="w-full">
+            <SelectTrigger id={`${id}-provider`}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -338,58 +399,36 @@ function ModelConfigForm({
               ))}
             </SelectContent>
           </Select>
-        </div>
+        </Field>
 
-        {!isOllama && !isBedrock && (
-          <div>
-            <label className="block text-xs font-medium text-subtext-0 mb-1">
-              {isVertex ? 'Access token (Google Cloud)' : 'API Key'}
-            </label>
-            <div className="relative">
-              <input
-                type={config.api_key && isMaskedKey(config.api_key) ? 'text' : 'password'}
-                value={config.api_key || ''}
-                onChange={(e) => update({ api_key: e.target.value || undefined })}
-                placeholder={isVertex ? 'Bearer token from gcloud auth' : 'sk-...'}
-                className={cn(
-                  'w-full h-9 rounded-md border bg-surface-0 px-3 py-2 text-sm pr-24',
-                  'placeholder:text-overlay-0 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2',
-                  config.api_key && isMaskedKey(config.api_key)
-                    ? 'border-green/40 text-subtext-0 font-mono'
-                    : 'border-border'
-                )}
-              />
-              {config.api_key && isMaskedKey(config.api_key) && (
-                <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-green/15 text-green pointer-events-none">
-                  saved
-                </span>
-              )}
-            </div>
-            {config.api_key && isMaskedKey(config.api_key) && (
-              <p className="mt-1 text-[11px] text-overlay-0">
-                Key saved. Type a new value to replace it.
-              </p>
-            )}
-          </div>
-        )}
-
-        <div>
-          <label className="block text-xs font-medium text-subtext-0 mb-1">Model</label>
+        <Field id={`${id}-model`} label="Model">
           <ModelSelect
             key={config.provider}
+            id={`${id}-model`}
             provider={config.provider}
             value={config.model}
             onChange={(model) => update({ model })}
           />
-        </div>
+        </Field>
+
+        {!isOllama && !isBedrock && (
+          <ApiKeyField
+            id={`${id}-key`}
+            label={isVertex ? 'Google Cloud access token' : 'API key'}
+            placeholder={isVertex ? 'Bearer token from gcloud auth' : 'sk-...'}
+            value={config.api_key}
+            onChange={(api_key) => update({ api_key })}
+          />
+        )}
 
         {(isOllama || isVertex) && (
-          <div>
-            <label className="block text-xs font-medium text-subtext-0 mb-1">
-              Base URL {isVertex && '(Vertex OpenAI-compatible endpoint)'}
-            </label>
-            <input
-              type="text"
+          <Field
+            id={`${id}-url`}
+            label="Base URL"
+            hint={isVertex && 'The OpenAI-compatible endpoint of your Vertex project.'}
+          >
+            <Input
+              id={`${id}-url`}
               value={config.base_url || ''}
               onChange={(e) => update({ base_url: e.target.value || undefined })}
               placeholder={
@@ -397,95 +436,66 @@ function ModelConfigForm({
                   ? 'https://LOCATION-aiplatform.googleapis.com/v1/projects/PROJECT/locations/LOCATION/endpoints/openapi'
                   : 'http://localhost:11434/v1'
               }
-              className={cn(
-                'w-full h-9 rounded-md border border-border bg-surface-0 px-3 py-2 text-sm',
-                'placeholder:text-overlay-0 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2'
-              )}
+              className="font-mono text-[13px]"
             />
-          </div>
+          </Field>
         )}
 
         {isBedrock && (
-          <div>
-            <label className="block text-xs font-medium text-subtext-0 mb-1">Region</label>
-            <input
-              type="text"
+          <Field id={`${id}-region`} label="Region">
+            <Input
+              id={`${id}-region`}
               value={config.region || ''}
               onChange={(e) => update({ region: e.target.value || undefined })}
-              placeholder="e.g. us-east-1"
-              className={cn(
-                'w-full h-9 rounded-md border border-border bg-surface-0 px-3 py-2 text-sm',
-                'placeholder:text-overlay-0 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2'
-              )}
+              placeholder="us-east-1"
+              className="font-mono text-[13px]"
             />
-          </div>
+          </Field>
         )}
 
         <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-subtext-0 mb-1">Temperature</label>
-            <input
+          <Field id={`${id}-temperature`} label="Temperature">
+            <Input
+              id={`${id}-temperature`}
               type="number"
               min="0"
               max="2"
               step="0.1"
               value={config.options?.temperature ?? ''}
-              onChange={(e) =>
-                updateOptions({
-                  temperature: e.target.value ? parseFloat(e.target.value) : undefined,
-                })
-              }
-              placeholder="default"
-              className={cn(
-                'w-full h-9 rounded-md border border-border bg-surface-0 px-3 py-2 text-sm',
-                'placeholder:text-overlay-0 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2'
-              )}
+              onChange={(e) => updateOptions({ temperature: e.target.value ? parseFloat(e.target.value) : undefined })}
+              placeholder="Default"
+              className="tabular-nums"
             />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-subtext-0 mb-1">Max Tokens</label>
-            <input
+          </Field>
+          <Field id={`${id}-tokens`} label="Max tokens">
+            <Input
+              id={`${id}-tokens`}
               type="number"
               min="1"
               step="1"
               value={config.options?.max_tokens ?? ''}
-              onChange={(e) =>
-                updateOptions({
-                  max_tokens: e.target.value ? parseInt(e.target.value, 10) : undefined,
-                })
-              }
-              placeholder="default"
-              className={cn(
-                'w-full h-9 rounded-md border border-border bg-surface-0 px-3 py-2 text-sm',
-                'placeholder:text-overlay-0 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2'
-              )}
+              onChange={(e) => updateOptions({ max_tokens: e.target.value ? parseInt(e.target.value, 10) : undefined })}
+              placeholder="Default"
+              className="tabular-nums"
             />
-          </div>
+          </Field>
         </div>
 
-        <div className="flex items-center gap-2">
+        <label className="flex items-center gap-2 text-[13px] text-subtext-0">
           <input
             type="checkbox"
-            id={`${label}-disable-thinking`}
             checked={config.options?.disable_thinking ?? false}
             onChange={(e) => updateOptions({ disable_thinking: e.target.checked })}
-            className="rounded border-border"
+            className="accent-action"
           />
-          <label htmlFor={`${label}-disable-thinking`} className="text-xs text-subtext-0">
-            Disable extended thinking
-          </label>
-        </div>
+          Turn off extended thinking
+        </label>
 
         {status && !status.ok && !testing && (
-          <div className="flex items-start gap-2 rounded-md border border-peach/30 bg-peach/10 px-3 py-2">
-            <WarningCircle size={14} weight="fill" className="mt-0.5 shrink-0 text-peach" />
-            <p className="text-xs text-peach leading-snug">
-              {extractErrorMessage(status.error ?? 'Connection test failed')}
-            </p>
-          </div>
+          <Notice kind="error" title={extractErrorMessage(status.error ?? 'Connection test failed')} />
         )}
       </div>
-    </div>
+    </section>
   )
 }
 
@@ -543,7 +553,7 @@ export function AgentSettings() {
     const client = getOrCreateClient()
     if (!client) {
       setLoading(false)
-      setError('Not connected to server')
+      setError('Not connected to the server')
       return
     }
 
@@ -586,7 +596,7 @@ export function AgentSettings() {
       const result = await client.updateLlmConfig(settings)
       setSettings(result)
       localStorage.setItem(CHUNK_STRATEGY_KEY, chunkStrategy)
-      setSuccess('Agent settings saved successfully')
+      setSuccess('Saved')
       setTimeout(() => setSuccess(null), 3000)
       runTest(result)
     } catch (err) {
@@ -597,165 +607,100 @@ export function AgentSettings() {
   }
 
   if (!activeConnectionId) {
-    return (
-      <div className="flex items-center justify-center h-full text-overlay-0 text-sm">
-        Connect to a server to manage agent settings
-      </div>
-    )
+    return <EmptyState title="Not connected">Connect to a server to change its agent settings.</EmptyState>
   }
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-full">
-        <CircleNotch size={24} className="animate-spin text-overlay-0" />
+      <div className="flex h-full items-center justify-center text-overlay-0">
+        <CircleNotch size={18} className="animate-spin" aria-label="Loading settings" />
       </div>
     )
   }
 
   if (!settings) {
     return (
-      <div className="flex items-center justify-center h-full text-overlay-0 text-sm">
-        {error || 'Unable to load settings'}
-      </div>
+      <EmptyState
+        title="Could not load settings"
+        action={
+          <Button variant="outline" onClick={loadSettings}>
+            Try again
+          </Button>
+        }
+      >
+        {error}
+      </EmptyState>
     )
   }
 
   return (
-    <div className="h-full overflow-auto">
-      <div className="max-w-3xl mx-auto p-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Gear size={20} weight="duotone" className="text-mauve" />
-            <h2 className="text-lg font-semibold text-text">Agent Settings</h2>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => runTest(settings ?? undefined)}
-              disabled={testing}
-              className={cn(
-                'flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md',
-                'border border-border text-subtext-0',
-                'hover:bg-surface-0 hover:text-text transition-colors',
-                'disabled:opacity-50'
-              )}
-            >
-              {testing ? (
-                <CircleNotch size={14} className="animate-spin" />
-              ) : (
-                <Plugs size={14} />
-              )}
-              Test Connection
-            </button>
-            <button
-              onClick={loadSettings}
-              disabled={loading}
-              className={cn(
-                'flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md',
-                'border border-border text-subtext-0',
-                'hover:bg-surface-0 hover:text-text transition-colors',
-                'disabled:opacity-50'
-              )}
-            >
-              <ArrowCounterClockwise size={14} />
-              Reload
-            </button>
-            <button
-              onClick={handleSave}
-              disabled={saving}
-              className={cn(
-                'flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md',
-                'bg-mauve text-base font-medium',
-                'hover:bg-mauve/90 transition-colors',
-                'disabled:opacity-50'
-              )}
-            >
-              {saving ? (
-                <CircleNotch size={14} className="animate-spin" />
-              ) : (
-                <FloppyDisk size={14} />
-              )}
-              Save
-            </button>
-          </div>
-        </div>
+    <div className="flex h-full flex-col">
+      <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border pl-4 pr-3">
+        <h2 className="mr-auto text-[13px] font-semibold text-text">Agent settings</h2>
+        <span className="mr-2 text-xs text-overlay-0" role="status">
+          {success}
+        </span>
+        <Button size="sm" variant="ghost" onClick={loadSettings}>
+          Reload
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => runTest(settings)} loading={testing}>
+          Test connection
+        </Button>
+        <Button size="sm" onClick={handleSave} loading={saving} className="ml-1">
+          Save
+        </Button>
+      </header>
 
-        {error && (
-          <div className="p-3 rounded-md bg-red/10 border border-red/20 text-red text-sm">
-            {error}
-          </div>
-        )}
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div className="mx-auto max-w-3xl px-6 py-8">
+          {error && <Notice kind="error" title={error} className="mb-6" />}
 
-        {success && (
-          <div className="p-3 rounded-md bg-green/10 border border-green/20 text-green text-sm">
-            {success}
-          </div>
-        )}
-
-        <p className="text-sm text-subtext-0">
-          Configure separate models for ingestion (summarization) and retrieval (search reasoning).
-          Changes take effect immediately without a server restart.
-        </p>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="p-4 rounded-lg border border-border bg-surface-0/30">
+          <div className="grid gap-x-10 gap-y-8 md:grid-cols-2">
             <ModelConfigForm
               label="Ingestion"
+              description="Splits and summarizes new documents."
               config={settings.ingestion}
               onChange={(ingestion) => setSettings({ ...settings, ingestion })}
               status={testResult?.ingestion}
               testing={testing}
             />
-          </div>
-
-          <div className="p-4 rounded-lg border border-border bg-surface-0/30">
             <ModelConfigForm
               label="Retrieval"
+              description="Reads the tree to answer REASON queries."
               config={settings.retrieval}
               onChange={(retrieval) => setSettings({ ...settings, retrieval })}
               status={testResult?.retrieval}
               testing={testing}
             />
           </div>
-        </div>
 
-        {/* Chunking Strategy */}
-        <div className="p-4 rounded-lg border border-border bg-surface-0/30 space-y-4">
-          <h3 className="text-sm font-semibold text-text uppercase tracking-wide">
-            Ingestion Chunking Strategy
-          </h3>
-          <div className="space-y-3">
-            {CHUNK_STRATEGIES.map((s) => (
-              <label
-                key={s.value}
-                className={cn(
-                  'flex items-start gap-3 p-3 rounded-md border cursor-pointer transition-colors',
-                  chunkStrategy === s.value
-                    ? 'border-mauve bg-mauve/10'
-                    : 'border-border hover:border-overlay-1'
-                )}
-              >
-                <input
-                  type="radio"
-                  name="chunk_strategy"
-                  value={s.value}
-                  checked={chunkStrategy === s.value}
-                  onChange={() => setChunkStrategy(s.value)}
-                  className="mt-0.5 accent-mauve shrink-0"
-                />
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-text">{s.label}</span>
-                    {s.value === 'agentic' && (
-                      <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-mauve/20 text-mauve">
-                        Default
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-subtext-0 mt-0.5 leading-relaxed">{s.description}</p>
-                </div>
-              </label>
-            ))}
-          </div>
+          <fieldset className="mt-8 border-t border-border pt-6">
+            <legend className="sr-only">Chunking</legend>
+            <h3 className="text-sm font-semibold text-text" aria-hidden="true">
+              Chunking
+            </h3>
+            <p className="mt-0.5 text-[13px] leading-5 text-overlay-0">
+              How documents added from this browser are split before they are summarized.
+            </p>
+            <div className="mt-4 space-y-3">
+              {CHUNK_STRATEGIES.map((strategy) => (
+                <label key={strategy.value} className="flex items-start gap-2.5">
+                  <input
+                    type="radio"
+                    name="chunk_strategy"
+                    value={strategy.value}
+                    checked={chunkStrategy === strategy.value}
+                    onChange={() => setChunkStrategy(strategy.value)}
+                    className="mt-1 shrink-0 accent-action"
+                  />
+                  <span>
+                    <span className="block text-[13px] font-medium leading-5 text-text">{strategy.label}</span>
+                    <span className="block max-w-prose text-[13px] leading-5 text-overlay-0">{strategy.description}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
         </div>
       </div>
     </div>
