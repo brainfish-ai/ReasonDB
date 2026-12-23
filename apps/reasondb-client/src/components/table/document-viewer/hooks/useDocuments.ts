@@ -54,7 +54,8 @@ export function useDocuments(tableId: string) {
 
     setLoadingDocuments(true)
     setDocumentsError(null)
-    setDocuments([], 0)
+    // A refresh keeps the current rows on screen until the new ones arrive.
+    if (!forceRefresh) setDocuments([], 0)
 
     try {
       const client = createClientFromConnection(activeConnection)
@@ -68,7 +69,7 @@ export function useDocuments(tableId: string) {
       // → useEffect re-fires → fetchDocuments again).
       useTableStore.getState().updateTable(tableId, { document_count: response.total })
 
-      // Fetch metadata schema for autocompletion — read table name from store
+      // Fetch metadata schema for autocompletion. Read the table name from store
       // state directly for the same reason (no subscription dependency).
       const shouldFetchSchema = forceRefresh || !fetchedSchemas.has(tableId)
       if (shouldFetchSchema) {

@@ -1,81 +1,50 @@
+import type { ReactNode } from 'react'
 import { type Table, type RowData } from '@tanstack/react-table'
-import { CaretLeft, CaretRight, CaretDoubleLeft, CaretDoubleRight } from '@phosphor-icons/react'
-import { Button } from '@/components/ui/Button'
-import { cn } from '@/lib/utils'
+import { CaretLeft, CaretRight } from '@phosphor-icons/react'
+import { IconButton } from '@/components/ui/IconButton'
 
 export interface TablePaginationProps<TData extends RowData> {
   table: Table<TData>
-  /** Show first/last page buttons */
-  showFirstLast?: boolean
-  /** Custom class */
-  className?: string
+  /** Summary on the left. With one, the bar stays visible even for a single page. */
+  children?: ReactNode
 }
 
-export function TablePagination<TData extends RowData>({
-  table,
-  showFirstLast = false,
-  className,
-}: TablePaginationProps<TData>) {
+export function TablePagination<TData extends RowData>({ table, children }: TablePaginationProps<TData>) {
+  const { pageIndex, pageSize } = table.getState().pagination
   const pageCount = table.getPageCount()
-  
-  if (pageCount <= 1) return null
+  const rowCount = table.getFilteredRowModel().rows.length
 
-  const currentPage = table.getState().pagination.pageIndex + 1
+  if (pageCount <= 1 && !children) return null
+
+  const first = pageIndex * pageSize + 1
+  const last = Math.min(first + pageSize - 1, rowCount)
 
   return (
-    <div className={cn(
-      'flex items-center justify-between px-3 py-2 border-t border-border bg-mantle',
-      className
-    )}>
-      <div className="text-xs text-subtext-0">
-        Page {currentPage} of {pageCount}
-      </div>
-      <div className="flex items-center gap-1">
-        {showFirstLast && (
-          <Button
-            size="icon"
-            variant="ghost"
-            onClick={() => table.setPageIndex(0)}
+    <div className="flex h-8 shrink-0 items-center gap-3 border-t border-border pl-4 pr-2 text-xs tabular-nums text-overlay-0">
+      {children}
+      {pageCount > 1 && (
+        <div className="ml-auto flex items-center gap-0.5">
+          <span className="mr-1.5">
+            {first.toLocaleString()} to {last.toLocaleString()}
+          </span>
+          <IconButton
+            label="Previous page"
+            size="sm"
+            onClick={() => table.previousPage()}
             disabled={!table.getCanPreviousPage()}
-            className="h-7 w-7"
-            title="First page"
           >
-            <CaretDoubleLeft size={14} />
-          </Button>
-        )}
-        <Button
-          size="icon"
-          variant="ghost"
-          onClick={() => table.previousPage()}
-          disabled={!table.getCanPreviousPage()}
-          className="h-7 w-7"
-          title="Previous page"
-        >
-          <CaretLeft size={14} />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          onClick={() => table.nextPage()}
-          disabled={!table.getCanNextPage()}
-          className="h-7 w-7"
-          title="Next page"
-        >
-          <CaretRight size={14} />
-        </Button>
-        {showFirstLast && (
-          <Button
-            size="icon"
-            variant="ghost"
-            onClick={() => table.setPageIndex(pageCount - 1)}
+            <CaretLeft size={12} aria-hidden="true" />
+          </IconButton>
+          <IconButton
+            label="Next page"
+            size="sm"
+            onClick={() => table.nextPage()}
             disabled={!table.getCanNextPage()}
-            className="h-7 w-7"
-            title="Last page"
           >
-            <CaretDoubleRight size={14} />
-          </Button>
-        )}
-      </div>
+            <CaretRight size={12} aria-hidden="true" />
+          </IconButton>
+        </div>
+      )}
     </div>
   )
 }

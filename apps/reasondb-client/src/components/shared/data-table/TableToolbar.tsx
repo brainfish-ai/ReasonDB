@@ -1,161 +1,81 @@
-import { useState } from 'react'
-import {
-  Clock,
-  CheckCircle,
-  Copy,
-  Download,
-  Rows,
-  MagnifyingGlass,
-} from '@phosphor-icons/react'
+import { useEffect, useRef, useState } from 'react'
+import { MagnifyingGlass } from '@phosphor-icons/react'
+import { formatDuration } from '@/lib/format'
 import { Button } from '@/components/ui/Button'
-import { cn } from '@/lib/utils'
+import { Input } from '@/components/ui/Input'
+import { downloadCsv, toTsv } from '@/lib/csv'
 
 export interface TableToolbarProps {
-  /** Total row count */
   rowCount: number
-  /** Filtered row count (if different from total) */
   filteredCount?: number
-  /** Query execution time in ms */
   executionTime?: number
-  /** Whether results are from a query (shows success indicator) */
-  isQueryResult?: boolean
-  /** Global filter value */
-  filterValue?: string
-  /** Filter change handler */
-  onFilterChange?: (value: string) => void
-  /** Filter placeholder */
-  filterPlaceholder?: string
-  /** Data for copy/export */
+  filterValue: string
+  onFilterChange: (value: string) => void
   columns: string[]
   rows: Record<string, unknown>[]
-  /** Optional children for additional actions */
-  children?: React.ReactNode
-  /** Custom class */
-  className?: string
 }
 
 export function TableToolbar({
   rowCount,
   filteredCount,
   executionTime,
-  isQueryResult = false,
-  filterValue = '',
+  filterValue,
   onFilterChange,
-  filterPlaceholder = 'Filter...',
   columns,
   rows,
-  children,
-  className,
 }: TableToolbarProps) {
   const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current)
+  }, [])
 
   const handleCopy = async () => {
-    const tsv = [
-      columns.join('\t'),
-      ...rows.map((row) => columns.map((col) => formatValue(row[col])).join('\t')),
-    ].join('\n')
-
-    await navigator.clipboard.writeText(tsv)
+    try {
+      await navigator.clipboard.writeText(toTsv(columns, rows))
+    } catch {
+      return
+    }
     setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(() => setCopied(false), 2000)
   }
 
-  const handleExportCSV = () => {
-    const csv = [
-      columns.join(','),
-      ...rows.map((row) =>
-        columns
-          .map((col) => {
-            const str = formatValue(row[col])
-            return str.includes(',') || str.includes('"') || str.includes('\n')
-              ? `"${str.replace(/"/g, '""')}"`
-              : str
-          })
-          .join(',')
-      ),
-    ].join('\n')
-
-    const blob = new Blob([csv], { type: 'text/csv' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `data_${Date.now()}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-
-  const displayCount = filteredCount !== undefined && filteredCount !== rowCount
-    ? `${filteredCount} of ${rowCount}`
-    : String(rowCount)
+  const isFiltered = filteredCount !== undefined && filteredCount !== rowCount
+  const noun = rowCount === 1 ? 'row' : 'rows'
 
   return (
-    <div className={cn(
-      'flex items-center justify-between px-3 py-2 border-b border-border bg-mantle',
-      className
-    )}>
-      <div className="flex items-center gap-3">
-        {isQueryResult ? (
-          <div className="flex items-center gap-1.5 text-xs text-green">
-            <CheckCircle size={14} weight="fill" />
-            <span>{displayCount} rows</span>
-          </div>
-        ) : (
-          <div className="flex items-center gap-1.5 text-xs text-subtext-0">
-            <Rows size={14} />
-            <span>{displayCount} rows</span>
-          </div>
-        )}
-        {executionTime !== undefined && (
-          <div className="flex items-center gap-1.5 text-xs text-subtext-0">
-            <Clock size={14} />
-            <span>{executionTime}ms</span>
-          </div>
-        )}
-      </div>
+    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pl-4 pr-2 text-xs">
+      <p className="mr-auto flex gap-3 truncate tabular-nums text-overlay-0" role="status">
+        <span className="text-subtext-0">
+          {isFiltered && `${filteredCount.toLocaleString()} of `}
+          {rowCount.toLocaleString()} {noun}
+        </span>
+        {executionTime !== undefined && <span>{formatDuration(executionTime)}</span>}
+      </p>
 
-      <div className="flex items-center gap-2">
-        {onFilterChange && (
-          <div className="relative">
-            <MagnifyingGlass size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-overlay-0" />
-            <input
-              type="text"
-              placeholder={filterPlaceholder}
-              value={filterValue}
-              onChange={(e) => onFilterChange(e.target.value)}
-              className={cn(
-                'pl-7 pr-2 py-1 text-xs rounded border border-border bg-surface-0 w-48',
-                'focus:outline-none focus:ring-1 focus:ring-primary',
-                'placeholder-overlay-0'
-              )}
-            />
-          </div>
-        )}
-        {children}
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={handleCopy}
-          className="gap-1"
-        >
-          {copied ? <CheckCircle size={14} className="text-green" /> : <Copy size={14} />}
-          {copied ? 'Copied!' : 'Copy'}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={handleExportCSV}
-          className="gap-1"
-        >
-          <Download size={14} />
-          Export
-        </Button>
+      <div className="relative mr-1 w-44">
+        <MagnifyingGlass
+          size={14}
+          className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-overlay-0"
+          aria-hidden="true"
+        />
+        <Input
+          type="text"
+          aria-label="Filter rows"
+          placeholder="Filter rows"
+          value={filterValue}
+          onChange={(event) => onFilterChange(event.target.value)}
+          className="h-7 pl-7 text-xs"
+        />
       </div>
+      <Button size="sm" variant="ghost" onClick={handleCopy} className="w-16">
+        <span aria-live="polite">{copied ? 'Copied' : 'Copy'}</span>
+      </Button>
+      <Button size="sm" variant="ghost" onClick={() => downloadCsv('query_results', columns, rows)}>
+        Export CSV
+      </Button>
     </div>
   )
-}
-
-function formatValue(value: unknown): string {
-  if (value === null || value === undefined) return ''
-  if (typeof value === 'object') return JSON.stringify(value)
-  return String(value)
 }

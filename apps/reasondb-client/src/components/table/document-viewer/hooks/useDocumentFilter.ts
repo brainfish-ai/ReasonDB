@@ -1,13 +1,14 @@
 import { useMemo } from 'react'
 import { useFilterStore } from '@/stores/filterStore'
-import { filterDocuments } from '@/lib/filter-utils'
+import { completeFilters, filterDocuments } from '@/lib/filter-utils'
 import type { Document } from '@/stores/tableStore'
 
 /**
  * Hook for filtering documents based on active filter and search
  */
 export function useDocumentFilter(documents: Document[]) {
-  const { activeFilter, quickSearchText } = useFilterStore()
+  const { activeFilter: draftFilter, quickSearchText } = useFilterStore()
+  const activeFilter = useMemo(() => draftFilter && completeFilters(draftFilter), [draftFilter])
 
   const filteredDocuments = useMemo(() => {
     if (!activeFilter && !quickSearchText) return documents

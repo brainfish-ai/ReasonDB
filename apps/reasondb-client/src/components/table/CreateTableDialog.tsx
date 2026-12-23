@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Textarea } from '@/components/ui/Textarea'
 import { Label } from '@/components/ui/Label'
+import { Notice } from '@/components/ui/Notice'
 import { useTableStore } from '@/stores/tableStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { createClientFromConnection } from '@/lib/api'
@@ -36,8 +37,9 @@ export function CreateTableDialog({ open, onOpenChange }: CreateTableDialogProps
     setError(null)
   }
 
-  const handleCreate = async () => {
-    if (!tableName.trim() || !activeConnection) return
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!tableName.trim() || !activeConnection || isCreating) return
 
     setIsCreating(true)
     setError(null)
@@ -78,55 +80,47 @@ export function CreateTableDialog({ open, onOpenChange }: CreateTableDialogProps
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md" aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>Create New Table</DialogTitle>
+          <DialogTitle>New table</DialogTitle>
         </DialogHeader>
 
-        <div className="grid gap-4 py-2">
-          <div className="grid gap-2">
-            <Label htmlFor="tableName">Table Name</Label>
+        <form onSubmit={handleSubmit} className="grid gap-4">
+          <div className="grid gap-1.5">
+            <Label htmlFor="tableName">Name</Label>
             <Input
               id="tableName"
-              placeholder="e.g. contracts, research_papers"
+              placeholder="contracts"
               value={tableName}
               onChange={(e) => setTableName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && isValid && !isCreating) handleCreate()
-              }}
               autoFocus
             />
           </div>
 
-          <div className="grid gap-2">
+          <div className="grid gap-1.5">
             <Label htmlFor="description">
-              Description <span className="text-overlay-0 font-normal">(optional)</span>
+              Description <span className="font-normal text-overlay-0">(optional)</span>
             </Label>
             <Textarea
               id="description"
-              placeholder="What kind of documents will this table store?"
+              placeholder="What the documents in this table are about"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={3}
-              className="resize-none"
             />
           </div>
 
-          {error && (
-            <div className="rounded-md bg-red/10 border border-red/20 px-3 py-2">
-              <p className="text-xs text-red">{error}</p>
-            </div>
-          )}
-        </div>
+          {error && <Notice kind="error" title={error} />}
 
-        <DialogFooter>
-          <Button variant="outline" onClick={() => handleOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button onClick={handleCreate} disabled={!isValid || isCreating}>
-            {isCreating ? 'Creating...' : 'Create Table'}
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!isValid} loading={isCreating}>
+              Create table
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   )

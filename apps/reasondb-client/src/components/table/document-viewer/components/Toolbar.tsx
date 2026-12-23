@@ -1,116 +1,83 @@
-import { useState, useRef } from 'react'
-import {
-  Table,
-  Code,
-  Rows,
-  ArrowsClockwise,
-  DownloadSimple,
-  Plus,
-} from '@phosphor-icons/react'
+import { ArrowClockwise, Code, DownloadSimple, Funnel, Table } from '@phosphor-icons/react'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { SearchBar, type ValueFetcher } from '@/components/search'
+import { useFilterStore } from '@/stores/filterStore'
 import { cn } from '@/lib/utils'
 import type { ColumnInfo } from '@/lib/filter-types'
 import type { ViewMode } from '../types'
 
 interface ToolbarProps {
   columns: ColumnInfo[]
-  tableId?: string
   valueFetcher?: ValueFetcher
   viewMode: ViewMode
   isLoading: boolean
+  exportDisabled: boolean
   onViewModeChange: (mode: ViewMode) => void
   onRefresh: () => void
-  onSearch: (text: string) => void
-  onAddDocument?: () => void
+  onExport: () => void
+  onAddDocument: () => void
 }
-
-const MIN_SPIN_MS = 600
 
 export function Toolbar({
   columns,
-  tableId,
   valueFetcher,
   viewMode,
   isLoading,
+  exportDisabled,
   onViewModeChange,
   onRefresh,
-  onSearch,
+  onExport,
   onAddDocument,
 }: ToolbarProps) {
-  const [isSpinning, setIsSpinning] = useState(false)
-  const spinTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const handleRefresh = () => {
-    setIsSpinning(true)
-    if (spinTimer.current) clearTimeout(spinTimer.current)
-    spinTimer.current = setTimeout(() => setIsSpinning(false), MIN_SPIN_MS)
-    onRefresh()
-  }
+  const { filterBuilderOpen, toggleFilterBuilder } = useFilterStore()
 
   return (
-    <div className="flex items-center gap-3 px-4 py-2 border-b border-border bg-mantle">
-      {/* Table icon */}
-      <div className="flex items-center gap-2 shrink-0">
-        <Table size={18} weight="duotone" className="text-mauve" />
-      </div>
-
-      {/* Search */}
+    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3">
       <SearchBar
         columns={columns}
-        tableId={tableId}
         valueFetcher={valueFetcher}
-        placeholder='Search... (e.g., title = "doc" or content contains "text")'
-        onSearch={onSearch}
+        placeholder={'Search, or filter like title contains "policy"'}
       />
+      <IconButton
+        label="Filter builder"
+        active={filterBuilderOpen}
+        aria-expanded={filterBuilderOpen}
+        onClick={toggleFilterBuilder}
+      >
+        <Funnel size={16} aria-hidden="true" />
+      </IconButton>
 
-      <div className="h-5 w-px bg-border shrink-0" />
-
-      {/* View mode toggle */}
-      <div className="flex items-center bg-surface-0 rounded-md p-0.5 shrink-0">
-        <button
+      <div className="ml-auto flex items-center gap-0.5 pl-2" role="group" aria-label="View">
+        <IconButton
+          label="Table view"
+          active={viewMode === 'table'}
+          aria-pressed={viewMode === 'table'}
           onClick={() => onViewModeChange('table')}
-          className={cn(
-            'p-1.5 rounded transition-colors',
-            viewMode === 'table'
-              ? 'bg-surface-1 text-text'
-              : 'text-overlay-0 hover:text-text'
-          )}
-          title="Table view"
         >
-          <Rows size={16} />
-        </button>
-        <button
+          <Table size={16} aria-hidden="true" />
+        </IconButton>
+        <IconButton
+          label="JSON view"
+          active={viewMode === 'json'}
+          aria-pressed={viewMode === 'json'}
           onClick={() => onViewModeChange('json')}
-          className={cn(
-            'p-1.5 rounded transition-colors',
-            viewMode === 'json'
-              ? 'bg-surface-1 text-text'
-              : 'text-overlay-0 hover:text-text'
-          )}
-          title="JSON view"
         >
-          <Code size={16} />
-        </button>
+          <Code size={16} aria-hidden="true" />
+        </IconButton>
       </div>
 
-      <div className="h-5 w-px bg-border shrink-0" />
-
-      {/* Actions */}
-      <div className="flex items-center gap-1 shrink-0">
-        <Button size="sm" variant="ghost" onClick={handleRefresh} disabled={isLoading} title="Refresh">
-          <ArrowsClockwise size={16} className={isLoading || isSpinning ? 'animate-spin' : ''} />
-        </Button>
-
-        <Button size="sm" variant="ghost" title="Export">
-          <DownloadSimple size={16} />
-        </Button>
-
-        <Button size="sm" variant="ghost" className="gap-1.5" onClick={onAddDocument}>
-          <Plus size={14} />
-          Add
-        </Button>
+      <div className="ml-2 flex items-center gap-0.5">
+        <IconButton label="Refresh" onClick={onRefresh} disabled={isLoading}>
+          <ArrowClockwise size={16} className={cn(isLoading && 'animate-spin')} aria-hidden="true" />
+        </IconButton>
+        <IconButton label="Export as CSV" onClick={onExport} disabled={exportDisabled}>
+          <DownloadSimple size={16} aria-hidden="true" />
+        </IconButton>
       </div>
+      <Button size="sm" variant="outline" onClick={onAddDocument} className="ml-1 shrink-0">
+        Add document
+      </Button>
     </div>
   )
 }

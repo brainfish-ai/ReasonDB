@@ -8,14 +8,9 @@ import {
   type ColumnDef,
   type SortingState,
 } from '@tanstack/react-table'
-import {
-  CaretUp,
-  CaretDown,
-  BracketsCurly,
-  TreeStructure,
-  Target,
-} from '@phosphor-icons/react'
 import { cn } from '@/lib/utils'
+import { DateCell, EmptyCell, IdCell, MetadataCell, NumberCell, TagsCell, TitleCell } from './cells'
+import { FIELD_META } from './columns'
 import { DataTable } from './DataTable'
 import { TableToolbar } from './TableToolbar'
 import { TablePagination } from './TablePagination'
@@ -36,8 +31,6 @@ export interface RecordTableProps {
   totalCount?: number
   /** Execution time in ms (shown in toolbar) */
   executionTime?: number
-  /** Whether this is a query result (affects toolbar styling) */
-  isQueryResult?: boolean
   /** Page size */
   pageSize?: number
   /** Custom class */
@@ -66,201 +59,42 @@ const NON_REASON_EXCLUDED = ['matched_nodes', 'confidence']
 
 // ==================== Cell Renderers ====================
 
-function SortableHeader({
-  column,
-  label,
-}: {
-  column: { toggleSorting: () => void; getIsSorted: () => false | 'asc' | 'desc' }
-  label: string
-}) {
-  const displayLabels: Record<string, string> = {
-    total_nodes: 'content',
-    created_at: 'created_at',
-    matched_nodes: 'matched nodes',
-  }
-  const displayLabel = displayLabels[label] ?? label
-  
-  return (
-    <button
-      className="flex items-center gap-1 hover:text-text transition-colors font-medium"
-      onClick={() => column.toggleSorting()}
-    >
-      {displayLabel}
-      {column.getIsSorted() === 'asc' && <CaretUp size={12} weight="bold" />}
-      {column.getIsSorted() === 'desc' && <CaretDown size={12} weight="bold" />}
-    </button>
-  )
-}
-
 interface CellRendererProps {
   columnName: string
   value: unknown
-  row: Record<string, unknown>
-  onMetadataClick: (row: Record<string, unknown>) => void
-  onContentClick: (row: Record<string, unknown>) => void
+  onMetadataClick: () => void
 }
 
-function CellRenderer({ columnName, value, row, onMetadataClick, onContentClick }: CellRendererProps) {
-  // ID column - monospace, muted
-  if (columnName === 'id') {
-    return (
-      <span className="font-mono text-xs text-overlay-1">
-        {String(value || '')}
-      </span>
-    )
-  }
+function CellRenderer({ columnName, value, onMetadataClick }: CellRendererProps) {
+  if (value === undefined) return <EmptyCell />
+  if (value === null) return <span className="font-mono text-xs text-overlay-0">null</span>
 
-  // Title column - bold
-  if (columnName === 'title') {
-    return (
-      <span className="font-medium text-text">
-        {String(value || '')}
-      </span>
-    )
-  }
-
-  // Tags column - comma-separated badges
-  if (columnName === 'tags') {
-    const tags = value as string[] | undefined
-    if (!tags || tags.length === 0) {
-      return <span className="text-overlay-0 italic">-</span>
+  switch (columnName) {
+    case 'id':
+      return <IdCell value={value} />
+    case 'title':
+      return <TitleCell value={value} />
+    case 'tags':
+      return <TagsCell value={value} />
+    case 'metadata':
+      return <MetadataCell value={value} onOpen={onMetadataClick} />
+    case 'matched_nodes': {
+      const count = (value as MatchedNodeResponse[]).length
+      return count > 0 ? <NumberCell value={count} /> : <EmptyCell />
     }
-    const displayTags = tags.slice(0, 3)
-    const remaining = tags.length - 3
-    return (
-      <span className="text-blue font-mono text-xs">
-        {displayTags.join(', ')}{remaining > 0 ? ` +${remaining}` : ''}
-      </span>
-    )
+    case 'confidence':
+      return <span className="tabular-nums text-text">{Math.round((value as number) * 100)}%</span>
   }
 
-  // Metadata column - clickable JSON badge
-  if (columnName === 'metadata') {
-    const metadata = value as Record<string, unknown> | undefined
-    if (!metadata || Object.keys(metadata).length === 0) {
-      return <span className="text-overlay-0 italic">-</span>
-    }
-    const keys = Object.keys(metadata)
-    const preview = keys.slice(0, 2).join(', ')
-    const hasMore = keys.length > 2
-    return (
-      <button
-        onClick={(e) => {
-          e.stopPropagation()
-          onMetadataClick(row)
-        }}
-        className={cn(
-          'inline-flex items-center gap-1 px-1.5 rounded',
-          'bg-mauve/10 hover:bg-mauve/20 text-mauve transition-colors',
-          'font-mono text-xs'
-        )}
-        title="Click to view metadata"
-      >
-        <BracketsCurly size={11} className="shrink-0" />
-        <span className="truncate max-w-[120px]">
-          {preview}{hasMore ? ` +${keys.length - 2}` : ''}
-        </span>
-      </button>
-    )
-  }
-
-  // Total nodes column - clickable tree badge (shown as "content")
-  if (columnName === 'total_nodes') {
-    const totalNodes = value as number
-    return (
-      <button
-        onClick={(e) => {
-          e.stopPropagation()
-          onContentClick(row)
-        }}
-        className={cn(
-          'inline-flex items-center gap-1 px-1.5 rounded',
-          'bg-teal/10 hover:bg-teal/20 text-teal transition-colors',
-          'font-mono text-xs'
-        )}
-        title="Click to view document tree"
-      >
-        <TreeStructure size={11} className="shrink-0" />
-        <span>{totalNodes} nodes</span>
-      </button>
-    )
-  }
-
-  // Matched nodes column (REASON) - compact badge consistent with total_nodes
-  if (columnName === 'matched_nodes') {
-    const nodes = value as MatchedNodeResponse[] | undefined
-    if (!nodes || nodes.length === 0) return <span className="text-overlay-0 italic">-</span>
-    const topTitle = nodes[0]?.title
-    return (
-      <button
-        onClick={(e) => {
-          e.stopPropagation()
-          onContentClick(row)
-        }}
-        className={cn(
-          'inline-flex items-center gap-1 px-1.5 rounded',
-          'bg-mauve/10 hover:bg-mauve/20 text-mauve transition-colors',
-          'font-mono text-xs'
-        )}
-        title={topTitle ? `Top match: ${topTitle}` : 'Click to view matched nodes'}
-      >
-        <Target size={11} className="shrink-0" />
-        <span>{nodes.length} node{nodes.length !== 1 ? 's' : ''}</span>
-      </button>
-    )
-  }
-
-  // Confidence column (REASON) - percentage badge
-  if (columnName === 'confidence') {
-    if (value == null) return <span className="text-overlay-0 italic">-</span>
-    const pct = Math.round((value as number) * 100)
-    const color = pct >= 70 ? 'text-green' : pct >= 40 ? 'text-yellow' : 'text-overlay-1'
-    return <span className={`font-mono text-xs ${color}`}>{pct}%</span>
-  }
-
-  // Date columns - formatted and colored
-  if (columnName === 'created_at' || columnName.endsWith('_at')) {
-    if (!value) return <span className="text-overlay-0 italic">-</span>
-    return (
-      <span className="text-sky text-sm">
-        {new Date(value as string).toLocaleDateString()}
-      </span>
-    )
-  }
-
-  // Default rendering
-  if (value === null) return <span className="text-overlay-0 italic">null</span>
-  if (value === undefined) return <span className="text-overlay-0 italic">-</span>
-  if (typeof value === 'boolean') {
-    return <span className={value ? 'text-green' : 'text-red'}>{String(value)}</span>
-  }
-  if (typeof value === 'number') {
-    return <span className="text-peach font-mono">{value}</span>
-  }
-  if (Array.isArray(value)) {
-    return (
-      <span className="text-overlay-0 font-mono text-xs">
-        [{value.length} items]
-      </span>
-    )
-  }
+  if (columnName.endsWith('_at')) return <DateCell value={value} />
+  if (typeof value === 'number') return <NumberCell value={value} />
+  if (typeof value === 'boolean') return <span className="font-mono text-xs">{String(value)}</span>
   if (typeof value === 'object') {
-    const keys = Object.keys(value)
-    return (
-      <span className="text-overlay-0 font-mono text-xs">
-        {`{${keys.length} fields}`}
-      </span>
-    )
+    const label = Array.isArray(value) ? `[${value.length}]` : `{${Object.keys(value).length}}`
+    return <span className="font-mono text-xs text-overlay-0">{label}</span>
   }
-  const strValue = String(value)
-  if (strValue.length > 100) {
-    return (
-      <span className="truncate max-w-[300px]" title={strValue}>
-        {strValue}
-      </span>
-    )
-  }
-  return <span>{strValue}</span>
+  const text = String(value)
+  return <span title={text}>{text}</span>
 }
 
 // ==================== Main Component ====================
@@ -270,7 +104,6 @@ export function RecordTable({
   columns: columnNames,
   totalCount,
   executionTime,
-  isQueryResult = false,
   pageSize = 50,
   className,
 }: RecordTableProps) {
@@ -319,7 +152,7 @@ export function RecordTable({
     setReasonSidebar(prev => ({ ...prev, isOpen: false }))
     setSidebar({
       isOpen: true,
-      title: `${title} → metadata`,
+      title,
       path: 'metadata',
       data: metadata,
       isLoading: false,
@@ -352,7 +185,7 @@ export function RecordTable({
     setReasonSidebar(prev => ({ ...prev, isOpen: false }))
     setSidebar({
       isOpen: true,
-      title: `${title} → content`,
+      title,
       path: 'document tree',
       data: null,
       isLoading: true,
@@ -365,7 +198,7 @@ export function RecordTable({
       
       setSidebar({
         isOpen: true,
-        title: `${title} → content`,
+        title,
         path: 'document tree',
         data: tree,
         isLoading: false,
@@ -374,7 +207,7 @@ export function RecordTable({
       console.error('Failed to load document tree:', error)
       setSidebar({
         isOpen: true,
-        title: `${title} → content`,
+        title,
         path: 'document tree',
         data: { error: error instanceof Error ? error.message : 'Failed to load document tree' },
         isLoading: false,
@@ -436,18 +269,19 @@ export function RecordTable({
   const columns = useMemo<ColumnDef<Record<string, unknown>>[]>(() => {
     return orderedColumns.map((col) => ({
       accessorKey: col,
-      header: ({ column }) => <SortableHeader column={column} label={col} />,
+      header: col,
+      meta: FIELD_META[col],
+      sortDescFirst: false,
+      enableSorting: col !== 'tags' && col !== 'metadata',
       cell: ({ row, getValue }) => (
         <CellRenderer
           columnName={col}
           value={getValue()}
-          row={row.original}
-          onMetadataClick={handleMetadataClick}
-          onContentClick={handleContentClick}
+          onMetadataClick={() => handleMetadataClick(row.original)}
         />
       ),
     }))
-  }, [orderedColumns, handleMetadataClick, handleContentClick])
+  }, [orderedColumns, handleMetadataClick])
 
   const table = useReactTable({
     data: records,
@@ -477,15 +311,13 @@ export function RecordTable({
           rowCount={rowCount}
           filteredCount={table.getFilteredRowModel().rows.length}
           executionTime={executionTime}
-          isQueryResult={isQueryResult}
           filterValue={globalFilter}
           onFilterChange={setGlobalFilter}
-          filterPlaceholder="Filter records..."
           columns={orderedColumns}
           rows={records}
         />
 
-        <div className="flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-auto">
           <DataTable
             table={table}
             onRowClick={handleRowClick}

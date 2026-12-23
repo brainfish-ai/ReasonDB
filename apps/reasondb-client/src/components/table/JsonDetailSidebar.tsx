@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
-import { X, Copy, CheckCircle, ArrowsOut, ArrowsIn } from '@phosphor-icons/react'
-import { cn } from '@/lib/utils'
+import { useMemo } from 'react'
+import { CircleNotch } from '@phosphor-icons/react'
+import { CopyButton } from '@/components/ui/CopyButton'
+import { Drawer } from '@/components/ui/Drawer'
 import { SyntaxViewer } from '@/components/shared/SyntaxViewer'
 
 interface JsonDetailSidebarProps {
@@ -12,207 +13,24 @@ interface JsonDetailSidebarProps {
   isLoading?: boolean
 }
 
-const MIN_WIDTH = 300
-const MAX_WIDTH = window.innerWidth * 0.8
-const DEFAULT_WIDTH = 400
-
 export function JsonDetailSidebar({ isOpen, onClose, title, data, path, isLoading }: JsonDetailSidebarProps) {
-  const [copied, setCopied] = useState(false)
-  const [isExpanded, setIsExpanded] = useState(false)
-  const [isVisible, setIsVisible] = useState(false)
-  const [width, setWidth] = useState(DEFAULT_WIDTH)
-  const [isDragging, setIsDragging] = useState(false)
-
-  const showLoading = isLoading || (data && typeof data === 'object' && 'loading' in (data as Record<string, unknown>))
-
-  const formattedJson = useMemo(
-    () => (showLoading || data === undefined ? '' : JSON.stringify(data, null, 2)),
-    [showLoading, data],
-  )
-
-  useEffect(() => {
-    if (isOpen) {
-      requestAnimationFrame(() => setIsVisible(true))
-    }
-    return () => setIsVisible(false)
-  }, [isOpen])
-
-  useEffect(() => {
-    if (!isDragging) return
-
-    const handleMouseMove = (e: MouseEvent) => {
-      const newWidth = window.innerWidth - e.clientX
-      setWidth(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, newWidth)))
-    }
-
-    const handleMouseUp = () => setIsDragging(false)
-
-    document.addEventListener('mousemove', handleMouseMove)
-    document.addEventListener('mouseup', handleMouseUp)
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove)
-      document.removeEventListener('mouseup', handleMouseUp)
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-    }
-  }, [isDragging])
-
-  const handleDragStart = (e: React.MouseEvent) => {
-    e.preventDefault()
-    setIsDragging(true)
-  }
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(formattedJson)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch (err) {
-      console.error('Failed to copy:', err)
-    }
-  }
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) onClose()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, onClose])
-
-  if (!isOpen && !isVisible) return null
+  const json = useMemo(() => (data === undefined ? '' : JSON.stringify(data, null, 2)), [data])
 
   return (
-    <>
-      {/* Backdrop */}
-      <div 
-        className={cn(
-          'fixed inset-0 bg-black/30 z-40 transition-opacity duration-300',
-          isVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        )}
-        onClick={isExpanded ? () => setIsExpanded(false) : onClose}
-      />
-      
-      {/* Sidebar */}
-      <div
-        className={cn(
-          'fixed inset-y-0 right-0 flex flex-col bg-mantle border-l border-border shadow-2xl z-50',
-          'transition-transform duration-300 ease-out',
-          isVisible ? 'translate-x-0' : 'translate-x-full'
-        )}
-        style={{ width: isExpanded ? '60vw' : width }}
-      >
-        {/* Drag handle */}
-        <div
-          onMouseDown={handleDragStart}
-          className={cn(
-            'absolute left-0 top-0 bottom-0 w-1 cursor-col-resize z-10',
-            'hover:bg-mauve/50 transition-colors',
-            isDragging && 'bg-mauve'
-          )}
-        />
-        {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-surface-0/30">
-          <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-            <h3 className="text-sm font-semibold text-text truncate">{title}</h3>
-            {path && (
-              <span className="text-xs text-overlay-0 font-mono truncate">{path}</span>
-            )}
-          </div>
-          <div className="flex items-center gap-1 ml-2">
-            <button
-              onClick={handleCopy}
-              className={cn(
-                'p-1.5 rounded transition-colors',
-                'hover:bg-surface-1 text-overlay-1 hover:text-text'
-              )}
-              title="Copy JSON"
-            >
-              {copied ? (
-                <CheckCircle size={16} weight="fill" className="text-green" />
-              ) : (
-                <Copy size={16} />
-              )}
-            </button>
-            <button
-              onClick={() => setIsExpanded(!isExpanded)}
-              className={cn(
-                'p-1.5 rounded transition-colors',
-                'hover:bg-surface-1 text-overlay-1 hover:text-text'
-              )}
-              title={isExpanded ? 'Collapse' : 'Expand'}
-            >
-              {isExpanded ? <ArrowsIn size={16} /> : <ArrowsOut size={16} />}
-            </button>
-            <button
-              onClick={onClose}
-              className={cn(
-                'p-1.5 rounded transition-colors',
-                'hover:bg-surface-1 text-overlay-1 hover:text-text'
-              )}
-              title="Close (Esc)"
-            >
-              <X size={16} weight="bold" />
-            </button>
-          </div>
+    <Drawer
+      open={isOpen}
+      onClose={onClose}
+      title={title}
+      subtitle={path}
+      actions={!isLoading && <CopyButton text={json} label="Copy JSON" />}
+    >
+      {isLoading ? (
+        <div className="flex h-full items-center justify-center text-overlay-0">
+          <CircleNotch size={18} className="animate-spin" aria-label="Loading" />
         </div>
-
-        {/* Type info */}
-        {!showLoading && (
-          <div className="px-4 py-2 border-b border-border bg-surface-0/20">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-overlay-0">Type:</span>
-              <span className={cn(
-                'px-1.5 py-0.5 rounded font-mono',
-                Array.isArray(data) ? 'bg-blue/20 text-blue' :
-                typeof data === 'object' ? 'bg-mauve/20 text-mauve' :
-                typeof data === 'string' ? 'bg-green/20 text-green' :
-                typeof data === 'number' ? 'bg-peach/20 text-peach' :
-                'bg-overlay-0/20 text-overlay-1'
-              )}>
-                {Array.isArray(data) ? `array[${(data as unknown[]).length}]` : typeof data}
-              </span>
-              {typeof data === 'object' && data !== null && !Array.isArray(data) && (
-                <>
-                  <span className="text-overlay-0">&bull;</span>
-                  <span className="text-overlay-0">
-                    {Object.keys(data as Record<string, unknown>).length} keys
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Content */}
-        <div className="flex-1 min-h-0">
-          {showLoading ? (
-            <div className="flex flex-col items-center justify-center h-full gap-3">
-              <div className="w-8 h-8 border-2 border-mauve border-t-transparent rounded-full animate-spin" />
-              <span className="text-sm text-overlay-1">Loading content...</span>
-            </div>
-          ) : (
-            <SyntaxViewer
-              content={formattedJson}
-              language="json"
-              lineNumbers
-            />
-          )}
-        </div>
-
-        {/* Footer */}
-         {!showLoading && (
-          <div className="px-4 py-2 border-t border-border bg-surface-0/20">
-            <div className="flex items-center justify-between text-xs text-overlay-0">
-              <span>{formattedJson.split('\n').length} lines</span>
-              <span>{new Blob([formattedJson]).size} bytes</span>
-            </div>
-          </div>
-        )}
-      </div>
-    </>
+      ) : (
+        <SyntaxViewer content={json} language="json" lineNumbers={false} />
+      )}
+    </Drawer>
   )
 }

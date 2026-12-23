@@ -32,6 +32,8 @@ export function AddDocumentDialog({ open, onOpenChange, tableId }: AddDocumentDi
   const [content, setContent] = useState('')
   const [tags, setTags] = useState('')
 
+  const isValid = title.trim().length > 0 && content.trim().length > 0
+
   const resetForm = () => {
     setTitle('')
     setContent('')
@@ -43,8 +45,9 @@ export function AddDocumentDialog({ open, onOpenChange, tableId }: AddDocumentDi
     onOpenChange(nextOpen)
   }
 
-  const handleSubmit = () => {
-    if (!activeConnectionId || !activeConnection) return
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!activeConnectionId || !activeConnection || !isValid) return
 
     const parsedTags = tags.split(',').map(t => t.trim()).filter(Boolean)
 
@@ -65,60 +68,59 @@ export function AddDocumentDialog({ open, onOpenChange, tableId }: AddDocumentDi
     onOpenChange(false)
   }
 
-  const isValid = title.trim().length > 0 && content.trim().length > 0
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-lg max-h-[85vh] overflow-hidden flex flex-col">
+      <DialogContent className="max-w-xl" aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>Add Document</DialogTitle>
+          <DialogTitle>Add document to {tableName}</DialogTitle>
         </DialogHeader>
 
-        <div className="flex-1 overflow-auto grid gap-4 py-2">
-          <div className="grid gap-2">
+        <form onSubmit={handleSubmit} className="grid gap-4">
+          <div className="grid gap-1.5">
             <Label htmlFor="doc-title">Title</Label>
             <Input
               id="doc-title"
-              placeholder="e.g. Service Agreement Q1 2026"
+              placeholder="Service agreement"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               autoFocus
             />
           </div>
 
-          <div className="grid gap-2">
+          <div className="grid gap-1.5">
             <Label htmlFor="doc-content">Content</Label>
             <Textarea
               id="doc-content"
-              placeholder="Paste your document text or markdown here..."
+              placeholder="Paste text or Markdown"
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              rows={10}
-              className="font-mono resize-none"
+              rows={12}
+              className="font-mono text-[13px] leading-5"
             />
           </div>
 
-          <div className="grid gap-2">
+          <div className="grid gap-1.5">
             <Label htmlFor="doc-tags">
-              Tags <span className="text-overlay-0 font-normal">(optional, comma-separated)</span>
+              Tags <span className="font-normal text-overlay-0">(optional, separated by commas)</span>
             </Label>
             <Input
               id="doc-tags"
-              placeholder="e.g. legal, nda, confidential"
+              placeholder="legal, confidential"
               value={tags}
               onChange={(e) => setTags(e.target.value)}
             />
           </div>
-        </div>
 
-        <DialogFooter>
-          <Button variant="outline" onClick={() => handleOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button onClick={handleSubmit} disabled={!isValid}>
-            Add Document
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!isValid}>
+              Add document
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   )
