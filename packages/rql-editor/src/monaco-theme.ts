@@ -74,6 +74,27 @@ export const editorColors: Record<string, string> = {
   'editorBracketHighlight.foreground6': palette.mauve,
 }
 
+export const lightEditorColors: Record<string, string> = {
+  'editor.background': '#ffffff',
+  'editor.foreground': '#0f172a',
+  'editor.lineHighlightBackground': '#f7f9fb',
+  'editor.selectionBackground': '#cfe0fc',
+  'editor.inactiveSelectionBackground': '#e2e8f0',
+  'editor.selectionHighlightBackground': '#e2e8f0',
+  'editorLineNumber.foreground': '#526071',
+  'editorLineNumber.activeForeground': '#0f172a',
+  'editorCursor.foreground': '#0f172a',
+  'editorIndentGuide.background1': '#e2e8f0',
+  'editorIndentGuide.activeBackground1': '#526071',
+  'editorBracketMatch.background': '#e2e8f0',
+  'editorBracketMatch.border': '#526071',
+  'editorGutter.background': '#ffffff',
+  'editorWidget.background': '#ffffff',
+  'editorWidget.foreground': '#0f172a',
+  'editorWidget.border': '#e2e8f0',
+  'scrollbar.shadow': '#00000000',
+}
+
 let themeInitialized = false
 
 /**
