@@ -104,9 +104,9 @@ The repo includes `apps/reasondb-client/public/_redirects` (SPA fallback) and `a
    - **Build output directory**: `apps/reasondb-client/dist`
 3. Leave environment variables empty.
 
-### Monaco editor asset note
+### Editor assets
 
-The RQL editor loads Monaco assets from `https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/min/vs`. Ensure your deployment network allows jsDelivr if you do not self-host those static files.
+The RQL editor (Monaco), its worker and the fonts ship in `dist/`. The client makes no requests to a CDN, so it also works on a network without internet access. Monaco is a separate chunk of about 830 kB gzipped that loads after the rest of the app.
 
 ## Desktop compatibility
 
@@ -124,4 +124,6 @@ Additionally, `/v1/config/llm` endpoints now enforce API key authentication and 
 
 ## Known limitations
 
-- The RQL editor currently loads Monaco assets from `https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/min/vs`. Self-hosting those assets and adding a strict `script-src 'self'` CSP is a recommended hardening follow-up for production deployments.
+- `REASON` answers are cached on the server for five minutes. Editing a document does not clear them, so a repeated question can return the earlier answer.
+- CSV export covers the rows or documents that are loaded, not the whole table. The export button states the count.
+- No `script-src` policy is set by default. The build has no inline scripts and loads none from other hosts, so `script-src 'self'; worker-src 'self' blob:` is a reasonable policy to add in `vercel.json` or `_headers`.

@@ -38,15 +38,6 @@ function tokenize(src: string): Token[] {
       continue
     }
 
-    // Block comment
-    if (src[i] === '/' && src[i + 1] === '*') {
-      const end = src.indexOf('*/', i + 2)
-      const val = end === -1 ? src.slice(i) : src.slice(i, end + 2)
-      tokens.push({ type: 'comment', value: val })
-      i += val.length
-      continue
-    }
-
     // String (single-quoted)
     if (src[i] === "'") {
       let j = i + 1

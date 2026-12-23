@@ -212,7 +212,6 @@ Ask questions that require understanding multiple papers:
 
 ```sql
 SELECT * FROM research_papers
-ORDER BY metadata.year
 REASON 'How has the approach to NLP evolved from Transformers to GPT-3?'
 ```
 
@@ -283,7 +282,7 @@ REASON 'What are the latest advances in language models?'
 ### Aggregate by Topic
 
 ```sql
-SELECT COUNT(*) AS count, metadata.topic FROM research_papers
+SELECT COUNT(*) AS total FROM research_papers
 GROUP BY metadata.topic
 ```
 

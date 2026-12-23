@@ -18,7 +18,7 @@ const EXAMPLES: ExampleQuery[] = [
   { label: "SEARCH pretraining",badge: "BM25",   query: "SELECT * FROM papers SEARCH 'pre-training fine-tuning transfer learning BERT'" },
   { label: "Count papers",      badge: "AGG",    query: "SELECT COUNT(*) FROM papers" },
   // Reason
-  { label: "REASON evolution",    badge: "REASON", query: "SELECT * FROM papers ORDER BY metadata.year ASC REASON 'How has the approach to language model training evolved from 2017 to 2020?'" },
+  { label: "REASON evolution",    badge: "REASON", query: "SELECT * FROM papers REASON 'How has the approach to language model training evolved from 2017 to 2020?'" },
   { label: "REASON architecture", badge: "REASON", query: "SELECT * FROM papers REASON 'What architectural innovations do these papers introduce and how do they relate to each other?'" },
   { label: "REASON benchmarks",   badge: "REASON", query: "SELECT * FROM papers REASON 'What datasets and benchmarks were used to evaluate these models, and what were the headline results?'" },
   { label: "REASON compute",      badge: "REASON", query: "SELECT * FROM papers REASON 'What computational requirements and scaling challenges do the authors describe, and how does model size affect performance?'" },

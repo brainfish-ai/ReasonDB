@@ -17,9 +17,10 @@ SELECT [fields] FROM <table>
 [RELATED TO '<document_id>' [AS <relation_type>]]
 [GROUP BY <field>]
 [ORDER BY <field>]
-[LIMIT <n>]
-[OFFSET <n>]
+[LIMIT <n> [OFFSET <n>]]
 ```
+
+Clauses must appear in this order. The endpoint takes one statement at a time, without a closing semicolon.
 
 ### UPDATE
 
@@ -147,7 +148,7 @@ SEARCH 'confidentiality obligations'
     "title": "NDA Agreement",
     "score": 12.5,
     "highlights": [
-      "The <b>confidentiality</b> <b>obligations</b> shall remain..."
+      "The confidentiality obligations shall remain..."
     ]
   }],
   "total_count": 3,
@@ -255,7 +256,7 @@ See the [Document Relationships Guide](/guides/relationships) for creating and m
 ### Count by Field
 
 ```sql
-SELECT COUNT(*) AS count, metadata.author
+SELECT COUNT(*) AS total
 FROM legal
 GROUP BY metadata.author
 ```
@@ -264,11 +265,13 @@ Result:
 ```json
 {
   "aggregates": [
-    {"name": "count", "value": 15, "group_key": [["metadata.author", "Alice"]]},
-    {"name": "count", "value": 8, "group_key": [["metadata.author", "Bob"]]}
+    {"name": "total", "value": 15, "group_key": [["metadata.author", "Alice"]]},
+    {"name": "total", "value": 8, "group_key": [["metadata.author", "Bob"]]}
   ]
 }
 ```
+
+Each result names its group in `group_key`, so the grouped fields do not go in the `SELECT` list. A `SELECT` list holds either fields or aggregates, never both. Groups come back in no fixed order, and `ORDER BY` and `LIMIT` have no effect on them.
 
 ### Multiple Aggregations
 
@@ -299,6 +302,8 @@ SELECT * FROM legal LIMIT 10
 SELECT * FROM legal LIMIT 10 OFFSET 10
 ```
 
+`OFFSET` needs a `LIMIT`.
+
 ## EXPLAIN
 
 View the query execution plan:
@@ -312,15 +317,17 @@ Result:
 {
   "explain": {
     "steps": [
-      {"step_type": "TableScan", "description": "Scan table 'legal'", "estimated_cost": 20},
-      {"step_type": "Filter", "description": "metadata.author = 'Alice'", "estimated_cost": 5},
-      {"step_type": "Search", "description": "BM25 search 'payment'", "estimated_cost": 30}
+      {"step_type": "TableScan", "description": "Scan table 'tbl_140d04c1'", "estimated_cost": 10},
+      {"step_type": "BM25Search", "description": "Full-text search for 'payment'", "estimated_cost": 20},
+      {"step_type": "Filter", "description": "Apply WHERE conditions", "estimated_cost": 5}
     ],
-    "estimated_rows": 15,
-    "indexes_used": ["metadata_index", "text_index"]
+    "estimated_rows": 100,
+    "indexes_used": ["idx_table_docs", "bm25_full_text"]
   }
 }
 ```
+
+`estimated_cost` is a relative weight, useful for comparing the steps of one plan. `estimated_rows` is a placeholder and does not depend on the data.
 
 ## UPDATE
 
@@ -448,7 +455,6 @@ LIMIT 1
 SELECT COUNT(*) AS total
 FROM all_documents
 GROUP BY metadata.author
-ORDER BY total DESC
 ```
 
 ### Paginated Results
@@ -482,7 +488,7 @@ Invalid queries return parse errors:
 {
   "error": {
     "code": "BAD_REQUEST",
-    "message": "Invalid query: unexpected token 'FRMO' at position 15, expected 'FROM'"
+    "message": "Invalid request: Invalid query: Parse error: Expected From (expected From) (found Identifier(\"FRMO\"))"
   }
 }
 ```

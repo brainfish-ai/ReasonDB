@@ -285,9 +285,10 @@ curl -s "http://localhost:4444/v1/documents/$MSA_ID/relations" | jq
 
 ### Ask Questions About the Contract Package
 
+`REASON` reads the whole table and does not combine with `RELATED TO`, so ask the question directly:
+
 ```sql
 SELECT * FROM contracts
-RELATED TO 'MSA_ID'
 REASON 'What are the current payment terms?'
 ```
 
