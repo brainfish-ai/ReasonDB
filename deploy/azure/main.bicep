@@ -25,12 +25,12 @@ param fileShareQuotaGB int = 20
 @description('Docker image')
 param image string = 'brainfishai/reasondb:latest'
 
-@description('Enable API key authentication')
+@description('Enable API key authentication (defaults to true)')
 @allowed([
   'true'
   'false'
 ])
-param authEnabled string = 'false'
+param authEnabled string = 'true'
 
 @secure()
 @description('REASONDB_MASTER_KEY')
@@ -67,6 +67,9 @@ resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   kind: 'StorageV2'
   properties: {
     allowBlobPublicAccess: false
+    // API version 2023-05-01 allows TLS1_2 as maximum; upgrade API version if TLS1_3 is needed.
+    // For internet-facing API traffic, place a TLS 1.3 PQ-capable edge (e.g. Cloudflare / Front Door
+    // / Caddy / Nginx with X25519MLKEM768 + HSTS) in front of the container group.
     minimumTlsVersion: 'TLS1_2'
     supportsHttpsTrafficOnly: true
   }

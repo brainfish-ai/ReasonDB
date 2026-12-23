@@ -34,9 +34,8 @@ variable "ssh_private_key_path" {
 }
 
 variable "allowed_cidr" {
-  description = "CIDR block allowed to reach port 4444 and 22. Use your IP (e.g. 1.2.3.4/32) or 0.0.0.0/0 for open access."
+  description = "CIDR block allowed to reach port 4444 and 22. Supply an explicit restricted CIDR (e.g. 1.2.3.4/32); do not use 0.0.0.0/0 in production."
   type        = string
-  default     = "0.0.0.0/0"
 }
 
 variable "llm_provider" {
@@ -76,9 +75,9 @@ variable "name_prefix" {
 }
 
 variable "auth_enabled" {
-  description = "Enable API key authentication (recommended for production)"
+  description = "Enable API key authentication (defaults to true for security)"
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "master_key" {

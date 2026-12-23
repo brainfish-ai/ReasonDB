@@ -90,10 +90,16 @@ resource "google_compute_instance" "reasondb" {
       llm_model      = var.llm_model
       llm_base_url   = var.llm_base_url
       reasondb_image = var.reasondb_image
+      auth_enabled   = var.auth_enabled
+      master_key     = var.master_key
     })
   }
 
   service_account {
-    scopes = ["cloud-platform"]
+    # Least-privilege scopes instead of full cloud-platform access.
+    scopes = [
+      "https://www.googleapis.com/auth/logging.write",
+      "https://www.googleapis.com/auth/monitoring.write",
+    ]
   }
 }

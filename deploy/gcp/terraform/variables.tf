@@ -39,9 +39,21 @@ variable "ssh_user" {
 }
 
 variable "allowed_cidr" {
-  description = "Source IP range allowed to reach port 4444 and 22. Use your IP (e.g. 1.2.3.4/32) or 0.0.0.0/0 for open access."
+  description = "Source IP range allowed to reach port 4444 and 22. Supply an explicit restricted CIDR (e.g. 1.2.3.4/32); do not use 0.0.0.0/0 in production."
   type        = string
-  default     = "0.0.0.0/0"
+}
+
+variable "auth_enabled" {
+  description = "Enable API key authentication (defaults to true for security)"
+  type        = bool
+  default     = true
+}
+
+variable "master_key" {
+  description = "Master admin key for ReasonDB (required when auth_enabled = true)"
+  type        = string
+  sensitive   = true
+  default     = ""
 }
 
 variable "llm_provider" {

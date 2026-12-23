@@ -18,6 +18,16 @@ services:
       REASONDB_LLM_API_KEY: "${REASONDB_LLM_API_KEY:-}"
       REASONDB_MODEL: "${REASONDB_MODEL:-}"
       REASONDB_LLM_BASE_URL: "${REASONDB_LLM_BASE_URL:-}"
+      # Authentication enabled by default; set REASONDB_MASTER_KEY in your .env file.
+      REASONDB_AUTH_ENABLED: "${REASONDB_AUTH_ENABLED:-true}"
+      REASONDB_MASTER_KEY: "${REASONDB_MASTER_KEY:-}"
+      # 32-byte base64 or 64-char hex key for AES-256-GCM encryption of LLM API keys in redb.
+      REASONDB_ENCRYPTION_KEY: "${REASONDB_ENCRYPTION_KEY:-}"
+      # Comma-separated trusted reverse proxy CIDRs allowed to set X-Forwarded-For / X-Real-IP.
+      REASONDB_TRUSTED_PROXIES: "${REASONDB_TRUSTED_PROXIES:-}"
+      # For production internet exposure, terminate TLS 1.3 with hybrid PQ key exchange
+      # (X25519MLKEM768) and HSTS in front of port 4444 (e.g. Caddy, Nginx >= 1.27 + OpenSSL 3.5,
+      # Cloudflare, or AWS ALB with ELBSecurityPolicy-TLS13-1-2-PQ-2025-09).
       # Chunking strategy: "agentic" (LLM-guided, default) or "markdown_aware" (deterministic)
       REASONDB_CHUNK_STRATEGY: "${REASONDB_CHUNK_STRATEGY:-agentic}"
       REASONDB_RATE_LIMIT_RPM: "300"

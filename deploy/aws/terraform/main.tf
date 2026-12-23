@@ -181,10 +181,33 @@ resource "null_resource" "container_update" {
     host        = aws_eip.reasondb.public_ip
   }
 
+  provisioner "file" {
+    content = join("\n", [
+      "REASONDB_HOST=0.0.0.0",
+      "REASONDB_PORT=4444",
+      "REASONDB_PATH=/data/reasondb.redb",
+      "REASONDB_LLM_PROVIDER=${var.llm_provider}",
+      "REASONDB_LLM_API_KEY=${var.llm_api_key}",
+      "REASONDB_MODEL=${var.llm_model}",
+      "REASONDB_LLM_BASE_URL=${var.llm_base_url}",
+      "REASONDB_RATE_LIMIT_RPM=300",
+      "REASONDB_RATE_LIMIT_RPH=5000",
+      "REASONDB_RATE_LIMIT_BURST=30",
+      "REASONDB_WORKER_COUNT=4",
+      "REASONDB_AUTH_ENABLED=${var.auth_enabled}",
+      "REASONDB_MASTER_KEY=${var.master_key}",
+      "",
+    ])
+    destination = "/tmp/reasondb.env"
+  }
+
   provisioner "remote-exec" {
     inline = [
+      "set -euo pipefail",
+      "sudo install -m 600 -o root -g root /tmp/reasondb.env /etc/reasondb.env",
+      "rm -f /tmp/reasondb.env",
       "echo '=== Pulling ${var.reasondb_image} ==='",
-      "sudo docker pull ${var.reasondb_image}",
+      "sudo docker pull '${var.reasondb_image}'",
       "echo '=== Stopping existing container ==='",
       "sudo docker stop reasondb 2>/dev/null || true",
       "sudo docker rm   reasondb 2>/dev/null || true",
@@ -194,20 +217,8 @@ resource "null_resource" "container_update" {
       "  --restart unless-stopped \\",
       "  -p 4444:4444 \\",
       "  -v /data:/data \\",
-      "  -e REASONDB_HOST=0.0.0.0 \\",
-      "  -e REASONDB_PORT=4444 \\",
-      "  -e REASONDB_PATH=/data/reasondb.redb \\",
-      "  -e REASONDB_LLM_PROVIDER=${var.llm_provider} \\",
-      "  -e REASONDB_LLM_API_KEY=${var.llm_api_key} \\",
-      "  -e REASONDB_MODEL=${var.llm_model} \\",
-      "  -e REASONDB_LLM_BASE_URL=${var.llm_base_url} \\",
-      "  -e REASONDB_RATE_LIMIT_RPM=300 \\",
-      "  -e REASONDB_RATE_LIMIT_RPH=5000 \\",
-      "  -e REASONDB_RATE_LIMIT_BURST=30 \\",
-      "  -e REASONDB_WORKER_COUNT=4 \\",
-      "  -e REASONDB_AUTH_ENABLED=${var.auth_enabled} \\",
-      "  -e REASONDB_MASTER_KEY=${var.master_key} \\",
-      "  ${var.reasondb_image}",
+      "  --env-file /etc/reasondb.env \\",
+      "  '${var.reasondb_image}'",
       "echo '=== Waiting for health check ==='",
       "for i in $(seq 1 24); do curl -sf http://localhost:4444/health && echo '' && break || sleep 5; done",
     ]
