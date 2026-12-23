@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FilterGroup } from './filter-types'
-import { completeFilters, filterDocuments, filterGroupToString, parseSimpleQuery } from './filter-utils'
+import { completeFilters, evaluateFilter, filterDocuments, filterGroupToString, parseSimpleQuery } from './filter-utils'
 
 const columns = ['data.title', 'data.total_nodes', 'data.metadata.region']
 const docs = [
@@ -49,5 +49,19 @@ describe('completeFilters', () => {
 
   it('leaves the table alone until something is complete', () => {
     expect(filterDocuments(docs, group([empty]))).toEqual(docs)
+  })
+})
+
+describe('evaluateFilter', () => {
+  it('finds keys whatever their case', () => {
+    const filter = { id: '1', column: 'data.metadata', operator: 'has_key' as const, value: 'renewalDate' }
+    expect(evaluateFilter({ renewalDate: '2026-01-01' }, filter)).toBe(true)
+    expect(evaluateFilter({ region: 'emea' }, filter)).toBe(false)
+  })
+
+  it('looks inside objects and arrays for "not contains"', () => {
+    const filter = { id: '1', column: 'data.metadata', operator: 'not_contains' as const, value: 'emea' }
+    expect(evaluateFilter({ region: 'emea' }, filter)).toBe(false)
+    expect(evaluateFilter(['apac'], filter)).toBe(true)
   })
 })

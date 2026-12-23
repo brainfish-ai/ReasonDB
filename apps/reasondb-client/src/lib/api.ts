@@ -10,6 +10,18 @@ import {
   classifyBrowserFetchError,
   isTauriRuntime,
 } from '@/lib/runtime'
+import {
+  createEventParser,
+  readErrorMessage,
+  toQueryResult,
+  type CrossRefSection,
+  type MatchedNodeResponse,
+  type QueryResult,
+  type ReasoningStepResponse,
+  type StatementResponse,
+} from '@/lib/query-response'
+
+export type { CrossRefSection, MatchedNodeResponse, QueryResult, ReasoningStepResponse }
 
 export interface ApiConfig {
   host: string
@@ -33,15 +45,15 @@ interface CacheConfig {
   enabled: boolean        // Whether caching is enabled
 }
 
-// Endpoint-specific TTL configurations (in milliseconds)
-const ENDPOINT_TTL: Record<string, number> = {
-  '/health': 10000,                    // 10 seconds
-  '/v1/tables': 30000,                 // 30 seconds
-  '/v1/documents': 30000,              // 30 seconds
-  'schema/metadata': 300000,           // 5 minutes (metadata schema rarely changes)
-  'values': 60000,                     // 1 minute (column values)
-  'default': 30000,                    // 30 seconds default
-}
+/** How long a cached GET stays fresh. The first match wins. */
+const ENDPOINT_TTL: [pattern: string, ttl: number][] = [
+  ['/schema/metadata', 300_000],
+  ['/values/', 60_000],
+  ['/health', 10_000],
+]
+
+/** POST endpoints that only read. `/v1/query` is checked separately, because UPDATE and DELETE go through it. */
+const READ_ONLY_POSTS = /^\/v1\/(query|search|config)/
 
 class RequestCache {
   private cache = new Map<string, CacheEntry<unknown>>()
@@ -51,27 +63,12 @@ class RequestCache {
     enabled: true,
   }
   
-  // Patterns that should invalidate related cache entries
-  private invalidationPatterns: Array<{ method: string; pattern: RegExp; invalidates: RegExp[] }> = [
-    // Creating/updating/deleting documents invalidates document lists
-    { method: 'POST', pattern: /\/documents/, invalidates: [/\/documents/, /\/tables\/.+\/documents/] },
-    { method: 'PUT', pattern: /\/documents/, invalidates: [/\/documents/] },
-    { method: 'DELETE', pattern: /\/documents/, invalidates: [/\/documents/, /\/tables\/.+\/documents/] },
-    // Creating/updating/deleting tables invalidates table lists
-    { method: 'POST', pattern: /\/tables/, invalidates: [/\/tables/] },
-    { method: 'PUT', pattern: /\/tables/, invalidates: [/\/tables/] },
-    { method: 'DELETE', pattern: /\/tables/, invalidates: [/\/tables/] },
-  ]
-  
   /**
    * Get TTL for a specific endpoint
    */
   private getTTL(endpoint: string): number {
-    // Check for specific endpoint matches
-    for (const [pattern, ttl] of Object.entries(ENDPOINT_TTL)) {
-      if (pattern !== 'default' && endpoint.includes(pattern)) {
-        return ttl
-      }
+    for (const [pattern, ttl] of ENDPOINT_TTL) {
+      if (endpoint.includes(pattern)) return ttl
     }
     return this.config.defaultTTL
   }
@@ -144,37 +141,13 @@ class RequestCache {
     })
   }
   
-  /**
-   * Invalidate cache entries based on mutation
-   */
-  invalidate(method: string, endpoint: string): void {
-    // Check if this mutation should invalidate any cache entries
-    for (const rule of this.invalidationPatterns) {
-      if (rule.method === method && rule.pattern.test(endpoint)) {
-        // Invalidate matching cache entries
-        for (const key of this.cache.keys()) {
-          for (const invalidatePattern of rule.invalidates) {
-            if (invalidatePattern.test(key)) {
-              this.cache.delete(key)
-            }
-          }
-        }
-      }
-    }
-  }
-  
-  /**
-   * Invalidate specific endpoint
-   */
-  invalidateEndpoint(baseUrl: string, endpoint: string): void {
-    const keyPrefix = `GET:${baseUrl}${endpoint}`
+  /** Forgets everything read from one server. Counts, schemas and lists all depend on its documents. */
+  clearServer(baseUrl: string): void {
     for (const key of this.cache.keys()) {
-      if (key.startsWith(keyPrefix)) {
-        this.cache.delete(key)
-      }
+      if (key.startsWith(`GET:${baseUrl}:`)) this.cache.delete(key)
     }
   }
-  
+
   /**
    * Clear all cache entries
    */
@@ -214,14 +187,13 @@ export { requestCache }
 export interface HealthResponse {
   status: string
   version: string
-  uptime_seconds?: number
 }
 
 // Tables
+/** One entry of the table list. Descriptions only come with a single table. */
 export interface TableSummary {
   id: string
   name: string
-  description?: string
   document_count: number
   total_nodes: number
 }
@@ -235,6 +207,10 @@ export interface TableResponse {
   total_nodes: number
   created_at: string
   updated_at: string
+  domain_vocab?: string[]
+  context?: unknown
+  instructions?: string
+  tags?: string[]
 }
 
 export interface ListTablesResponse {
@@ -328,8 +304,9 @@ export interface TreeNode {
   content?: string  // Original content (only present for leaf nodes)
   depth: number
   is_leaf: boolean
+  /** Left out by the server when empty, as are `children`. */
   cross_ref_node_ids?: string[]
-  children: TreeNode[]
+  children?: TreeNode[]
 }
 
 // Search
@@ -374,14 +351,6 @@ export interface SearchResponse {
 }
 
 // Query (RQL)
-export interface QueryResult {
-  rows: Record<string, unknown>[]
-  columns: string[]
-  rowCount: number
-  executionTime: number
-  traceId?: string
-}
-
 export interface QueryValidationResult {
   index: number
   valid: boolean
@@ -392,7 +361,7 @@ export interface QueryValidationResult {
 
 // SSE progress events from REASON query execution
 export interface ReasonProgressEvent {
-  phase: 'candidates' | 'ranking' | 'reasoning'
+  phase: 'candidates' | 'filtering' | 'ranking' | 'reasoning'
   status: 'started' | 'progress' | 'completed'
   message: string
   detail?: {
@@ -401,53 +370,9 @@ export interface ReasonProgressEvent {
     current?: number
     doc_title?: string
     matches?: number
+    trace_id?: string
+    abstained?: boolean
   }
-}
-
-export interface ReasoningStepResponse {
-  node_title: string
-  decision: string
-  confidence: number
-}
-
-export interface CrossRefSection {
-  node_id: string
-  title: string
-  content: string
-}
-
-export interface MatchedNodeResponse {
-  node_id: string
-  title: string
-  content: string
-  path: string[]
-  confidence: number
-  reasoning_trace: ReasoningStepResponse[]
-  cross_ref_sections?: CrossRefSection[]
-}
-
-interface QueryServerResponse {
-  documents: Array<{
-    id: string
-    title: string
-    table_id: string
-    tags: string[]
-    metadata: Record<string, unknown>
-    total_nodes: number
-    created_at: string
-    score?: number
-    highlights?: string[]
-    matched_nodes?: MatchedNodeResponse[]
-    confidence?: number
-  }>
-  total_count: number
-  execution_time_ms: number
-  trace_id?: string
-  aggregates?: Array<{
-    name: string
-    value: unknown
-    group_key?: Array<[string, unknown]>
-  }>
 }
 
 // ==================== Trace Types ====================
@@ -460,13 +385,13 @@ export interface SubQueryTrace {
 
 export interface DomainContextTrace {
   table_name: string
-  description?: string
+  description: string | null
   vocab_hints: string[]
   context_hints?: Record<string, string>
 }
 
 export interface DecompositionTrace {
-  domain_context?: DomainContextTrace
+  domain_context: DomainContextTrace | null
   sub_queries: SubQueryTrace[]
 }
 
@@ -555,12 +480,76 @@ export interface QueryTrace {
   table_id: string
   created_at: string
   duration_ms: number
-  decomposition?: DecompositionTrace
+  decomposition: DecompositionTrace | null
   bm25_selection: Bm25SelectionTrace
   structural_filter: StructuralFilterTrace
   llm_ranking: LlmRankingTrace
   beam_reasoning: BeamReasoningTrace
   final_results: FinalResultTrace[]
+  llm_usage?: LlmUsageTrace
+  rerank_cascade?: RerankCascadeTrace
+  sufficiency?: SufficiencyTrace
+  expansion?: ExpansionTrace
+  stage_timings?: StageTimings
+  decisions?: DecisionsTrace
+}
+
+/** Measured from the provider's own token counts. */
+export interface LlmUsageTrace {
+  calls: number
+  input_tokens: number
+  output_tokens: number
+  estimated_cost_usd?: number
+}
+
+export interface RerankCascadeTrace {
+  enabled: boolean
+  candidates: number
+  escalated_to_llm: number
+  escalation_rate: number
+  top_score: number
+  confidence_threshold: number
+}
+
+export interface SufficiencyTrace {
+  checked: boolean
+  sufficient: boolean
+  best_confidence: number
+  retried: boolean
+  abstained: boolean
+  reason: string
+}
+
+export interface ExpansionTrace {
+  expanded: boolean
+  reason: string
+  top_bm25_score: number
+  term_coverage: number
+  expansion_query_count: number
+}
+
+export interface StageTimings {
+  bm25_ms: number
+  rerank_ms: number
+  llm_traversal_ms: number
+  decisions_ms: number
+  expansion_ms: number
+  answer_ms: number
+  ranking_ms: number
+  structural_ms: number
+}
+
+export interface DecisionsTrace {
+  provider: string
+  model: string
+  cache_hits: number
+  cache_misses: number
+  path_cache_hits: number
+  path_cache_misses: number
+  calls: number
+  input_tokens: number
+  estimated_cost_usd: number | null
+  fallback_to_llm: boolean
 }
 
 export interface QueryTraceSummary {
@@ -573,6 +562,10 @@ export interface QueryTraceSummary {
   sub_query_count: number
   total_llm_calls: number
   candidate_count: number
+  input_tokens: number
+  output_tokens: number
+  estimated_cost_usd?: number
+  escalation_rate?: number
 }
 
 // Ingestion
@@ -662,11 +655,20 @@ export interface LlmTestResult {
   retrieval: LlmTestStatus
 }
 
-// Errors
-export interface ApiError {
-  error: string
-  message: string
-  status?: number
+/** A request the server answered with an error status. */
+export class ApiError extends Error {
+  readonly status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+async function toApiError(response: Response): Promise<ApiError> {
+  const body = await response.text().catch(() => '')
+  const fallback = response.statusText || `The server answered with status ${response.status}`
+  return new ApiError(readErrorMessage(body, fallback), response.status)
 }
 
 // ==================== API Client ====================
@@ -689,6 +691,9 @@ function isEmptyResponse(data: unknown): boolean {
   }
   return false
 }
+
+/** The server's lexer has no `;`. */
+const cleanStatement = (query: string) => query.trim().replace(/[;\s]+$/, '')
 
 class ReasonDBClient {
   private baseUrl: string
@@ -739,17 +744,7 @@ class ReasonDBClient {
     })
 
     if (!response.ok) {
-      const errorBody = await response.json().catch(() => ({
-        error: 'Unknown error',
-        message: response.statusText,
-      }))
-      const message =
-        errorBody.message ??
-        (typeof errorBody.error === 'string'
-          ? errorBody.error
-          : errorBody.error?.message) ??
-        'Request failed'
-      throw new Error(message)
+      throw await toApiError(response)
     }
 
     const data = await response.json() as T
@@ -759,24 +754,15 @@ class ReasonDBClient {
         requestCache.set(this.baseUrl, endpoint, data, options, keyScope)
       }
     } else {
-      requestCache.invalidate(method, endpoint)
+      if (!READ_ONLY_POSTS.test(endpoint)) this.clearCache()
     }
 
     return data
   }
-  
-  /**
-   * Invalidate cache for a specific endpoint (useful after mutations)
-   */
-  invalidateCache(endpoint: string): void {
-    requestCache.invalidateEndpoint(this.baseUrl, endpoint)
-  }
-  
-  /**
-   * Clear all cached requests for this client
-   */
+
+  /** Forget cached reads from this server, after something changed its documents. */
   clearCache(): void {
-    requestCache.clear()
+    requestCache.clearServer(this.baseUrl)
   }
 
   // ==================== Auth ====================
@@ -884,9 +870,6 @@ class ReasonDBClient {
 
   /**
    * List all tables
-   */
-  /**
-   * List all tables
    * @param forceRefresh - Bypass cache and fetch fresh data
    */
   async listTables(forceRefresh?: boolean): Promise<ListTablesResponse> {
@@ -936,23 +919,13 @@ class ReasonDBClient {
     })
   }
 
-  /**
-   * Get documents in a table
-   * @param tableId - Table ID
-   * @param options - Query options (limit, offset, forceRefresh)
-   */
-  async getTableDocuments(
-    tableId: string,
-    options?: { limit?: number; offset?: number; forceRefresh?: boolean }
-  ): Promise<TableDocumentsResponse> {
-    const params = new URLSearchParams()
-    if (options?.limit) params.set('limit', options.limit.toString())
-    if (options?.offset) params.set('offset', options.offset.toString())
-    
-    const queryString = params.toString()
-    const url = `/v1/tables/${encodeURIComponent(tableId)}/documents${queryString ? `?${queryString}` : ''}`
-    
-    return this.request<TableDocumentsResponse>(url, {}, options?.forceRefresh)
+  /** Every document in a table. The server does not page this endpoint. */
+  async getTableDocuments(tableId: string, forceRefresh?: boolean): Promise<TableDocumentsResponse> {
+    return this.request<TableDocumentsResponse>(
+      `/v1/tables/${encodeURIComponent(tableId)}/documents`,
+      {},
+      forceRefresh,
+    )
   }
 
   /**
@@ -1056,161 +1029,90 @@ class ReasonDBClient {
 
   // ==================== Query (RQL) ====================
 
-  /**
-   * Execute RQL query
-   */
+  /** Runs one RQL statement of any kind. */
   async executeQuery(query: string): Promise<QueryResult> {
-    const cleanQuery = query.trim().replace(/;+$/, '').trim()
-    
-    const response = await this.request<QueryServerResponse>('/v1/query', {
+    const statement = cleanStatement(query)
+    const response = await this.request<StatementResponse>('/v1/query', {
       method: 'POST',
-      body: JSON.stringify({ query: cleanQuery }),
+      body: JSON.stringify({ query: statement }),
     })
-    
-    return this.transformQueryResponse(response)
+    return this.finishQuery(statement, response)
   }
 
   /**
-   * Execute RQL query with SSE progress streaming (for REASON queries).
+   * Runs a REASON query and reports its progress.
    *
-   * When running inside Tauri the stream is handled by a native Rust command
-   * (reqwest, 5-minute timeout) to avoid WKWebView's internal resource timeout
-   * that fires on long-running requests even when keep-alive heartbeats are
-   * present.  In non-Tauri environments (e.g. browser dev) a fetch-based
-   * fallback is used instead.
+   * On the desktop, a native Rust command holds the stream, because WKWebView drops requests that
+   * run for minutes even while the server sends heartbeats. Browsers read the stream directly.
    */
   async executeQueryStream(
     query: string,
     onProgress: (event: ReasonProgressEvent) => void,
   ): Promise<QueryResult> {
-    const cleanQuery = query.trim().replace(/;+$/, '').trim()
+    const statement = cleanStatement(query)
+    if (!isTauriRuntime()) return this.finishQuery(statement, await this.readQueryStream(statement, onProgress))
 
-    // Tauri path: route through native reqwest to bypass WKWebView timeout.
-    if (isTauriRuntime()) {
-      const { invoke, Channel } = await import('@tauri-apps/api/core')
-      const channel = new Channel<ReasonProgressEvent>()
-      channel.onmessage = (event) => onProgress(event)
-
-      const serverResponse = await invoke<QueryServerResponse>('execute_reason_stream', {
+    const { invoke, Channel } = await import('@tauri-apps/api/core')
+    const channel = new Channel<ReasonProgressEvent>()
+    channel.onmessage = (event) => onProgress(event)
+    try {
+      const response = await invoke<StatementResponse>('execute_reason_stream', {
         baseUrl: this.baseUrl,
-        query: cleanQuery,
+        query: statement,
         apiKey: this.apiKey ?? null,
         onProgress: channel,
       })
-      return this.transformQueryResponse(serverResponse)
+      return this.finishQuery(statement, response)
+    } catch (error) {
+      // The command rejects with the server's raw answer as a string.
+      throw typeof error === 'string' ? new Error(readErrorMessage(error)) : error
     }
-
-    // Browser / non-Tauri fallback: fetch-based SSE.
-    return this.executeQueryStreamFetch(cleanQuery, onProgress)
   }
 
-  private async executeQueryStreamFetch(
-    cleanQuery: string,
+  private async readQueryStream(
+    statement: string,
     onProgress: (event: ReasonProgressEvent) => void,
-  ): Promise<QueryResult> {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    }
-    if (this.apiKey) {
-      headers['X-API-Key'] = this.apiKey
-    }
+  ): Promise<StatementResponse> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (this.apiKey) headers['X-API-Key'] = this.apiKey
 
-    const url = `${this.baseUrl}/v1/query/stream`
-    const response = await fetch(url, {
+    const response = await fetch(`${this.baseUrl}/v1/query/stream`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ query: cleanQuery }),
+      body: JSON.stringify({ query: statement }),
+    })
+    if (!response.ok) throw await toApiError(response)
+    if (!response.body) throw new Error('The server sent no answer')
+
+    let answer: StatementResponse | undefined
+    const events = createEventParser((type, data) => {
+      if (type === 'progress') onProgress(JSON.parse(data) as ReasonProgressEvent)
+      else if (type === 'complete') answer = JSON.parse(data) as StatementResponse
+      else if (type === 'error') throw new Error(readErrorMessage(data))
     })
 
-    if (!response.ok) {
-      const errorBody = await response.json().catch(() => ({
-        error: 'Unknown error',
-        message: response.statusText,
-      }))
-      const message =
-        errorBody.message ??
-        (typeof errorBody.error === 'string'
-          ? errorBody.error
-          : errorBody.error?.message) ??
-        'Request failed'
-      throw new Error(message)
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    try {
+      while (!answer) {
+        const { done, value } = await reader.read()
+        if (done) break
+        events.push(decoder.decode(value, { stream: true }))
+      }
+      if (!answer) {
+        events.push(decoder.decode())
+        events.end()
+      }
+    } finally {
+      reader.cancel().catch(() => {})
     }
+    if (!answer) throw new Error('The connection closed before the server sent an answer')
+    return answer
+  }
 
-    return new Promise<QueryResult>((resolve, reject) => {
-      const reader = response.body?.getReader()
-      if (!reader) {
-        reject(new Error('No response body'))
-        return
-      }
-
-      const decoder = new TextDecoder()
-      let buffer = ''
-
-      const processChunk = async () => {
-        try {
-          while (true) {
-            const { done, value } = await reader.read()
-            if (done) break
-
-            buffer += decoder.decode(value, { stream: true })
-
-            const lines = buffer.split('\n')
-            buffer = lines.pop() || ''
-
-            let eventType = ''
-            let eventData = ''
-
-            for (const line of lines) {
-              if (line.startsWith('event:')) {
-                eventType = line.slice(6).trim()
-              } else if (line.startsWith('data:')) {
-                eventData = line.slice(5).trim()
-              } else if (line === '' && eventType && eventData) {
-                try {
-                  if (eventType === 'progress') {
-                    onProgress(JSON.parse(eventData) as ReasonProgressEvent)
-                  } else if (eventType === 'complete') {
-                    resolve(this.transformQueryResponse(JSON.parse(eventData) as QueryServerResponse))
-                    return
-                  } else if (eventType === 'error') {
-                    reject(new Error(eventData))
-                    return
-                  }
-                } catch { /* ignore malformed events */ }
-                eventType = ''
-                eventData = ''
-              }
-            }
-          }
-
-          // Flush decoder to handle servers that omit the trailing blank line.
-          buffer += decoder.decode()
-          if (buffer.trim()) {
-            let eventType = ''
-            let eventData = ''
-            for (const line of buffer.split('\n')) {
-              if (line.startsWith('event:')) eventType = line.slice(6).trim()
-              else if (line.startsWith('data:')) eventData = line.slice(5).trim()
-            }
-            if (eventType === 'complete' && eventData) {
-              try {
-                resolve(this.transformQueryResponse(JSON.parse(eventData) as QueryServerResponse))
-                return
-              } catch { /* fall through */ }
-            } else if (eventType === 'error' && eventData) {
-              reject(new Error(eventData))
-              return
-            }
-          }
-
-          reject(new Error('Stream ended without results'))
-        } catch (err) {
-          reject(err)
-        }
-      }
-
-      processChunk()
-    })
+  private finishQuery(statement: string, response: StatementResponse): QueryResult {
+    if ('rows_affected' in response) this.clearCache()
+    return toQueryResult(statement, response)
   }
 
   /**
@@ -1225,49 +1127,10 @@ class ReasonDBClient {
     return response.results
   }
 
-  private transformQueryResponse(response: QueryServerResponse): QueryResult {
-    const traceId = response.trace_id
-
-    if (response.documents && response.documents.length > 0) {
-      const firstDoc = response.documents[0]
-      const columns = Object.keys(firstDoc)
-      return {
-        columns,
-        rows: response.documents,
-        rowCount: response.total_count,
-        executionTime: response.execution_time_ms,
-        traceId,
-      }
-    }
-
-    if (response.aggregates && response.aggregates.length > 0) {
-      const columns = response.aggregates.map(a => a.name)
-      const row: Record<string, unknown> = {}
-      response.aggregates.forEach(a => {
-        row[a.name] = a.value
-      })
-      return {
-        columns,
-        rows: [row],
-        rowCount: 1,
-        executionTime: response.execution_time_ms,
-        traceId,
-      }
-    }
-
-    return {
-      columns: [],
-      rows: [],
-      rowCount: 0,
-      executionTime: response.execution_time_ms,
-      traceId,
-    }
-  }
-
   // ==================== Traces ====================
 
   /**
-   * List recent query traces for a table (newest first).
+   * List recent query traces for a table (newest first). Takes the table's id or name, like `getTrace`.
    */
   async listTraces(tableId: string, limit = 50): Promise<QueryTraceSummary[]> {
     return this.request<QueryTraceSummary[]>(
@@ -1354,7 +1217,8 @@ class ReasonDBClient {
   async testLlmConfig(settings?: PatchLlmSettings): Promise<LlmTestResult> {
     return this.request<LlmTestResult>('/v1/config/llm/test', {
       method: 'POST',
-      body: settings ? JSON.stringify(settings) : undefined,
+      // The server rejects an empty body. `{}` tests the saved settings.
+      body: JSON.stringify(settings ?? {}),
     })
   }
 

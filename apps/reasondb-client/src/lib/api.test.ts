@@ -112,4 +112,93 @@ describe('ReasonDBClient browser transport', () => {
       error: 'Server returned 503: Service Unavailable',
     })
   })
+
+  const connect = (port = 4444) => createClientFromConnection({ host: 'localhost', port, ssl: false })
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+  const streamOf = (...chunks: string[]) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk))
+          controller.close()
+        },
+      }),
+    )
+
+  it('reads the message from the server error envelope and plain text', async () => {
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(json({ error: { code: 'NOT_FOUND', message: 'Table not found: x' } }, 404))
+      .mockResolvedValueOnce(new Response('Failed to parse the request body', { status: 400 })) as typeof fetch
+    await expect(connect().getTable('x')).rejects.toMatchObject({ message: 'Table not found: x', status: 404 })
+    await expect(connect().getTable('x')).rejects.toThrow('Failed to parse the request body')
+  })
+
+  it('sends one statement without the semicolon the server rejects', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({ documents: [], total_count: 0, execution_time_ms: 1 }))
+    globalThis.fetch = fetchMock as typeof fetch
+    await connect().executeQuery('SELECT * FROM t ; \n')
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ query: 'SELECT * FROM t' })
+  })
+
+  it('sends a JSON body when testing the saved LLM settings', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({}))
+    globalThis.fetch = fetchMock as typeof fetch
+    await connect().testLlmConfig()
+    expect(fetchMock.mock.calls[0][1].body).toBe('{}')
+  })
+
+  it('forgets cached reads after a write, but not after a read or on another server', async () => {
+    const tables = { tables: [{ id: 't', name: 't', document_count: 1, total_nodes: 1 }], total: 1 }
+    const select = { documents: [], total_count: 0, execution_time_ms: 1 }
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (!url.includes('/query')) return json(init?.method === 'DELETE' ? { deleted: true } : tables)
+      return json(String(init?.body).includes('DELETE') ? { rows_affected: 1, execution_time_ms: 1 } : select)
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    const tableReads = (port: number) =>
+      fetchMock.mock.calls.filter(([url, init]) => url === `http://localhost:${port}/v1/tables` && !init?.method).length
+
+    const [one, other] = [connect(5001), connect(5002)]
+    await one.listTables()
+    await other.listTables()
+    await one.executeQuery('SELECT * FROM t')
+    await one.listTables()
+    expect(tableReads(5001)).toBe(1)
+
+    await one.executeQuery('DELETE FROM t')
+    await one.listTables()
+    expect(tableReads(5001)).toBe(2)
+
+    await one.deleteDocument('d')
+    await one.listTables()
+    expect(tableReads(5001)).toBe(3)
+
+    await other.listTables()
+    expect(tableReads(5002)).toBe(1)
+  })
+
+  it('reads a streamed answer whose events are cut across chunks', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      streamOf(
+        'event: progress\nda',
+        'ta: {"phase":"filtering","status":"completed","message":"Filtered"}\n\n: heartbeat\n\nevent: comp',
+        'lete\ndata: {"documents":[],"total_count":0,"execution_time_ms":7,"abstained":true}\n\n',
+      ),
+    ) as typeof fetch
+    const phases: string[] = []
+    const result = await connect().executeQueryStream("SELECT * FROM t REASON 'q'", (event) => phases.push(event.phase))
+    expect(phases).toEqual(['filtering'])
+    expect(result).toMatchObject({ executionTime: 7, abstention: { reason: null } })
+  })
+
+  it('reports streamed errors and streams that stop early', async () => {
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(streamOf('event: error\ndata: {"error":"LLM unavailable"}\n\n'))
+      .mockResolvedValueOnce(streamOf(': heartbeat\n\n')) as typeof fetch
+    const run = () => connect().executeQueryStream("SELECT * FROM t REASON 'q'", () => {})
+    await expect(run()).rejects.toThrow('LLM unavailable')
+    await expect(run()).rejects.toThrow(/closed before/)
+  })
 })

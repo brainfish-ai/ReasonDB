@@ -7,8 +7,6 @@ export interface Table {
   metadata: Record<string, unknown>
   document_count: number
   total_nodes: number
-  created_at: string
-  updated_at: string
 }
 
 export interface Document {
@@ -34,7 +32,6 @@ interface TableState {
   isLoadingDocuments: boolean
   documentsError: string | null
   totalDocuments: number
-  currentPage: number
   pageSize: number
 
   // Actions - Tables
@@ -51,15 +48,7 @@ interface TableState {
   selectDocument: (id: string | null) => void
   setLoadingDocuments: (loading: boolean) => void
   setDocumentsError: (error: string | null) => void
-  addDocument: (document: Document) => void
   updateDocument: (id: string, data: Record<string, unknown>) => void
-  deleteDocument: (id: string) => void
-  setPage: (page: number) => void
-  setPageSize: (size: number) => void
-
-  // Helpers
-  getSelectedTable: () => Table | undefined
-  getSelectedDocument: () => Document | undefined
   reset: () => void
 }
 
@@ -73,22 +62,22 @@ const initialState = {
   isLoadingDocuments: false,
   documentsError: null,
   totalDocuments: 0,
-  currentPage: 1,
   pageSize: 50,
 }
 
-export const useTableStore = create<TableState>((set, get) => ({
+export const useTableStore = create<TableState>((set) => ({
   ...initialState,
 
   // Table actions
-  setTables: (tables) => set({ tables, tablesError: null }),
+  // The server lists tables in no fixed order.
+  setTables: (tables) =>
+    set({ tables: [...tables].sort((a, b) => a.name.localeCompare(b.name)), tablesError: null }),
   
   selectTable: (id) => set({ 
     selectedTableId: id, 
     // Don't clear documents here - let DocumentViewer manage its own state
     // Documents will be fetched when the DocumentViewer mounts with new tableId
     selectedDocumentId: null,
-    currentPage: 1,
   }),
   
   setLoadingTables: (isLoadingTables) => set({ isLoadingTables }),
@@ -96,7 +85,7 @@ export const useTableStore = create<TableState>((set, get) => ({
   setTablesError: (tablesError) => set({ tablesError, isLoadingTables: false }),
   
   addTable: (table) => set((state) => ({ 
-    tables: [...state.tables, table] 
+    tables: [...state.tables, table].sort((a, b) => a.name.localeCompare(b.name)),
   })),
   
   updateTable: (id, updates) => set((state) => ({
@@ -126,43 +115,11 @@ export const useTableStore = create<TableState>((set, get) => ({
     isLoadingDocuments: false,
   }),
   
-  addDocument: (document) => set((state) => ({
-    documents: [document, ...state.documents],
-    totalDocuments: state.totalDocuments + 1,
-  })),
-  
   updateDocument: (id, data) => set((state) => ({
     documents: state.documents.map((d) =>
       d.id === id ? { ...d, data, metadata: { ...d.metadata, updatedAt: new Date().toISOString() } } : d
     ),
   })),
-  
-  deleteDocument: (id) => set((state) => ({
-    documents: state.documents.filter((d) => d.id !== id),
-    totalDocuments: state.totalDocuments - 1,
-    selectedDocumentId: state.selectedDocumentId === id ? null : state.selectedDocumentId,
-    // Keep the sidebar count in sync with the document list.
-    tables: state.tables.map((t) =>
-      t.id === state.selectedTableId
-        ? { ...t, document_count: Math.max(0, t.document_count - 1) }
-        : t
-    ),
-  })),
-  
-  setPage: (currentPage) => set({ currentPage }),
-  
-  setPageSize: (pageSize) => set({ pageSize, currentPage: 1 }),
-
-  // Helpers
-  getSelectedTable: () => {
-    const { tables, selectedTableId } = get()
-    return tables.find((t) => t.id === selectedTableId)
-  },
-  
-  getSelectedDocument: () => {
-    const { documents, selectedDocumentId } = get()
-    return documents.find((d) => d.id === selectedDocumentId)
-  },
   
   reset: () => set(initialState),
 }))

@@ -20,6 +20,18 @@ export function metadataToEntries(metadata: Record<string, unknown>): MetadataEn
   }))
 }
 
+/** Fields that were there before and are no longer listed. */
+export function removedFields(original: Record<string, unknown>, entries: MetadataEntry[]): string[] {
+  const kept = new Set(entries.map((entry) => entry.key.trim()))
+  return Object.keys(original).filter((key) => !kept.has(key) && original[key] !== null)
+}
+
+/** The server merges metadata, so a field left out would keep its value. Removed fields are sent as null. */
+export function metadataPatch(original: Record<string, unknown>, entries: MetadataEntry[]): Record<string, unknown> {
+  const cleared = removedFields(original, entries).map((key): [string, null] => [key, null])
+  return { ...Object.fromEntries(cleared), ...entriesToMetadata(entries) }
+}
+
 /** Values that parse as JSON keep their type. Everything else is stored as text. */
 export function entriesToMetadata(entries: MetadataEntry[]): Record<string, unknown> {
   const result: Record<string, unknown> = {}

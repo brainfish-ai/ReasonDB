@@ -7,7 +7,7 @@ import {
   type JobStatusResponse,
 } from '@/lib/api'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { useTableStore } from '@/stores/tableStore'
+import { notifyDocumentsChanged } from '@/lib/data-events'
 
 const POLL_INTERVAL_INITIAL_MS = 1000
 const POLL_INTERVAL_PROCESSING_MS = 4000
@@ -113,7 +113,8 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
             completedAt: Date.now(),
           })
           const job = get().jobs.find(j => j.id === localId)
-          if (job) refreshAfterIngestion(job.tableId)
+          client.clearCache()
+          if (job) notifyDocumentsChanged(job.tableId)
           scheduleAutoDismiss(localId)
         } else if (status.status === 'failed') {
           stopPolling(localId)
@@ -165,14 +166,6 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
       pollingTimers.delete(localId)
     }
     pollFailureCounts.delete(localId)
-  }
-
-  function refreshAfterIngestion(tableId: string) {
-    const { selectedTableId } = useTableStore.getState()
-    if (selectedTableId === tableId) {
-      window.dispatchEvent(new CustomEvent('reasondb:documents-changed', { detail: { tableId } }))
-    }
-    window.dispatchEvent(new CustomEvent('reasondb:tables-changed'))
   }
 
   function scheduleAutoDismiss(jobId: string) {

@@ -66,7 +66,7 @@ export function evaluateFilter(value: unknown, filter: SearchFilter): boolean {
       return strValue.includes(strFilterValue)
       
     case 'not_contains':
-      return !strValue.includes(strFilterValue)
+      return !evaluateFilter(value, { ...filter, operator: 'contains' })
       
     case 'starts_with':
       return strValue.startsWith(strFilterValue)
@@ -123,7 +123,7 @@ export function evaluateFilter(value: unknown, filter: SearchFilter): boolean {
       
     case 'has_key':
       if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-        return strFilterValue in (value as Record<string, unknown>)
+        return Object.keys(value).some((key) => key.toLowerCase() === strFilterValue)
       }
       return false
       
