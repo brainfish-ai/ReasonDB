@@ -10,12 +10,11 @@ import {
 } from '@phosphor-icons/react'
 import { cn } from '@/lib/utils'
 import { WelcomeScreen } from '@/components/common/WelcomeScreen'
+import { WorkspaceStart } from '@/components/common/WorkspaceStart'
 import { QueryResults } from '@/components/query/QueryResults'
 import { QueryHistory } from '@/components/query/QueryHistory'
 import { SavedQueries } from '@/components/query/SavedQueries'
 import { SidePanel } from '@/components/ui/SidePanel'
-import { Button } from '@/components/ui/Button'
-import { EmptyState } from '@/components/ui/EmptyState'
 import { IconButton } from '@/components/ui/IconButton'
 import { ContextMenu, type MenuAction } from '@/components/ui/Menu'
 import { useMonaco } from '@/providers/useMonacoHooks'
@@ -252,16 +251,9 @@ export function MainPanel() {
 
       {/* Tab panel content */}
       {tabs.length === 0 ? (
-        <EmptyState
-          title="No tabs open"
-          action={
-            <Button variant="outline" onClick={addNewTab}>
-              New query
-            </Button>
-          }
-        >
-          Pick a table to browse its documents, or write a query.
-        </EmptyState>
+        <div className="min-h-0 flex-1">
+          <WorkspaceStart onOpenQuery={handleOpenQuery} onNewQuery={addNewTab} />
+        </div>
       ) : activeTab?.type === 'settings' ? (
         <div
           role="tabpanel"
@@ -292,7 +284,7 @@ export function MainPanel() {
           className="flex-1 min-h-0"
         >
           <Group orientation="vertical" className="h-full">
-            <Panel defaultSize={55} minSize={20}>
+            <Panel defaultSize="38%" minSize={96}>
               <Suspense fallback={<LazyFallback />}>
                 <QueryEditor 
                   tabId={activeTabId || 'default'}
@@ -304,7 +296,7 @@ export function MainPanel() {
 
             <Separator className="relative h-px cursor-row-resize bg-border transition-colors duration-100 before:absolute before:inset-x-0 before:-inset-y-1 before:z-10 before:content-[''] hover:bg-primary" />
 
-            <Panel defaultSize={45} minSize={15}>
+            <Panel defaultSize="62%" minSize={120}>
               <QueryResults />
             </Panel>
           </Group>

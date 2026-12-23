@@ -41,7 +41,7 @@ export function SidePanel({ open, onClose, title, children, width = 380 }: SideP
         role="dialog"
         aria-label={title}
         className={cn(
-          'absolute top-0 right-0 z-40 h-full flex flex-col',
+          'absolute right-0 top-0 z-40 flex h-full max-w-full flex-col',
           'bg-mantle border-l border-border shadow-lg'
         )}
         style={{ width }}

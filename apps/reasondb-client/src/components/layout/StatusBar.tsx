@@ -4,15 +4,12 @@ import { TextLink } from '@/components/ui/TextLink'
 import type { Connection } from '@/stores/connectionStore'
 import { useTableStore } from '@/stores/tableStore'
 import { createClientFromConnection } from '@/lib/api'
+import { plural } from '@/lib/format'
 import { DOCS, GITHUB_URL } from '@/lib/links'
 import { formatServerUrl } from '@/lib/runtime'
 
 interface StatusBarProps {
   connection?: Connection
-}
-
-function plural(count: number, noun: string) {
-  return `${count.toLocaleString()} ${count === 1 ? noun : `${noun}s`}`
 }
 
 export function StatusBar({ connection }: StatusBarProps) {

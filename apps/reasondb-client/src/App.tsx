@@ -5,14 +5,17 @@ import { MainPanel } from '@/components/layout/MainPanel'
 import { StatusBar } from '@/components/layout/StatusBar'
 import { useUiStore } from '@/stores/uiStore'
 import { useConnectionStore } from '@/stores/connectionStore'
+import { useSidebarOverlay } from '@/hooks/useSidebarOverlay'
 import { useMemoryDiagnostics } from '@/hooks/useMemoryDiagnostics'
 import { MonacoProvider } from '@/providers/MonacoProvider'
 import { createClientFromConnection, setClient } from '@/lib/api'
 import { getApiKey } from '@/lib/keychain'
+import { cn } from '@/lib/utils'
 
 function App() {
   useMemoryDiagnostics()
-  const { theme, sidebarOpen } = useUiStore()
+  const { theme, sidebarOpen, toggleSidebar } = useUiStore()
+  useSidebarOverlay()
   const {
     activeConnectionId,
     connections,
@@ -120,12 +123,21 @@ function App() {
       <div className="flex flex-col h-screen bg-background text-foreground">
         <TitleBar connection={activeConnection} />
 
-        <div className="flex-1 flex overflow-hidden">
+        <div className="relative flex flex-1 overflow-hidden">
+          {sidebarOpen && (
+            <div
+              className="absolute inset-0 z-40 bg-black/40 md:hidden"
+              onClick={toggleSidebar}
+              aria-hidden="true"
+            />
+          )}
           <div
             inert={!sidebarOpen}
-            className={`shrink-0 overflow-hidden transition-[width] duration-150 ease-out ${
-              sidebarOpen ? 'w-60' : 'w-0'
-            }`}
+            className={cn(
+              'shrink-0 overflow-hidden transition-[width] duration-150 ease-out',
+              'max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-50',
+              sidebarOpen ? 'w-60 max-md:shadow-lg' : 'w-0',
+            )}
           >
             <div className="h-full w-60">
               <Sidebar />
