@@ -51,9 +51,11 @@
 #   SKIP_BUILD=1        skip cargo build
 #   SKIP_INGEST=1       reuse a previously ingested DB for each model (see INGEST_CACHE_DIR).
 #                       Falls back to a fresh ingest, which is then cached, when the model has
-#                       no cached DB. Reused cells report 0 ingest cost.
+#                       no cached DB or the cache is missing reasondb_search_index/ (Tantivy).
+#                       Reused cells report 0 ingest cost.
 #   INGEST_CACHE_DIR    per-model ingested DB cache (default /workspace/reasondb-bench-ingest-cache).
-#                       Every fresh ingest is saved here as <model>/{reasondb.redb,ingest.json}.
+#                       Every fresh ingest is saved here as
+#                       <model>/{reasondb.redb,reasondb_search_index/,ingest.json}.
 #                       Set SAVE_INGEST=0 to disable saving.
 #
 # The insurance harness always sends nocache=true so p50/p95 are not inflated by
@@ -191,16 +193,25 @@ run_one() {
   local cache="$INGEST_CACHE_DIR/$(echo "$model" | tr '/' '_')"
   local reused=0
   local ing_metrics=""
-  if [[ "${SKIP_INGEST:-0}" == "1" && -f "$cache/reasondb.redb" && -f "$cache/ingest.json" ]]; then
+  # Tantivy lives beside the redb as `{stem}_search_index/` (e.g. reasondb_search_index).
+  # SKIP_INGEST must restore it too: copying only reasondb.redb leaves BM25 empty
+  # (Dec 14 cell A: every query had top_bm25=0.00 and expansion fired 49/68 times).
+  local search_idx_name="reasondb_search_index"
+  if [[ "${SKIP_INGEST:-0}" == "1" && -f "$cache/reasondb.redb" && -f "$cache/ingest.json" && -d "$cache/$search_idx_name" ]]; then
     echo "==> Reusing cached ingest for $model from $cache"
     cleanup || true
     rm -rf "$DB_DIR/data"
     mkdir -p "$DB_DIR/data"
     cp "$cache/reasondb.redb" "$DB_DIR/data/reasondb.redb"
+    rm -rf "$DB_DIR/data/$search_idx_name"
+    cp -a "$cache/$search_idx_name" "$DB_DIR/data/$search_idx_name"
     cp "$cache/ingest.json" "$ing_out"
     start_server "$model" "$cascade" keep
     reused=1
   else
+    if [[ "${SKIP_INGEST:-0}" == "1" && -f "$cache/reasondb.redb" && ! -d "$cache/$search_idx_name" ]]; then
+      echo "==> Cached ingest for $model is missing $search_idx_name; re-ingesting" >&2
+    fi
     start_server "$model" "$cascade"
     python3 "$HELPER" ingest "$BASE_URL" "$TABLE" "$ROOT/tutorials/data/insurance" markdown_aware true >"$ing_out"
     if [[ "${SAVE_INGEST:-1}" == "1" ]]; then
@@ -211,6 +222,12 @@ run_one() {
       cleanup || true
       mkdir -p "$cache"
       cp "$DB_DIR/data/reasondb.redb" "$cache/reasondb.redb"
+      rm -rf "$cache/$search_idx_name"
+      if [[ -d "$DB_DIR/data/$search_idx_name" ]]; then
+        cp -a "$DB_DIR/data/$search_idx_name" "$cache/$search_idx_name"
+      else
+        echo "==> WARNING: expected $DB_DIR/data/$search_idx_name after ingest; cache will not be reusable with SKIP_INGEST" >&2
+      fi
       cp "$ing_out" "$cache/ingest.json"
       start_server "$model" "$cascade" keep
     fi
