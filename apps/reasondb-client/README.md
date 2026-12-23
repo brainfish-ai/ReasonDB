@@ -4,18 +4,17 @@
 > Run it with `make client-dev` or `cargo run -p reasondb-webui`.  
 > This package remains the **optional desktop** shell (Tauri + React) for packaged macOS/Windows releases.
 
-A modern desktop application for ReasonDB - built with Tauri 2.0, React 19, and TypeScript.
+The React client for ReasonDB. It runs in the browser as a static site and on the desktop with Tauri 2.0. See the [hosted web client guide](../../docs/guides/hosted-web-client.mdx) for deployment.
 
 ## Features
 
-- 🔌 **Connection Management** - Connect to multiple ReasonDB instances
-- 📝 **Query Editor** - Monaco-based editor with RQL syntax highlighting
-- 🔍 **Data Browser** - Explore tables, documents, and nodes
-- 📊 **Results Viewer** - Table, JSON, and tree visualizations
-- 🤖 **AI-Powered Search** - Natural language search and REASON queries
-- 🔬 **LLM Tracing** - Visualize reasoning flows, debug prompts, track costs
-- 📦 **Import/Export** - JSON, CSV, and backup support
-- 🎨 **Beautiful UI** - Dark/light themes with Catppuccin colors
+- **Connections**: save several servers, test one before saving, keep API keys for the session or in this browser
+- **Query editor**: RQL highlighting, completion and validation that follow the server's parser
+- **Results**: tables for rows and groups, plans for `EXPLAIN`, row counts for `UPDATE` and `DELETE`, raw JSON
+- **Trace**: how a `REASON` query narrowed the documents and reached its answer, or why it abstained
+- **Data browser**: tables, documents and their nodes, with metadata editing and ingestion
+- **CSV export** of the rows on screen
+- Light and dark themes
 
 ## Tech Stack
 
@@ -55,8 +54,6 @@ npm run tauri build
 
 ### Testing
 
-> ⚠️ **Tests are mandatory.** All PRs require passing tests with minimum coverage.
-
 ```bash
 # Run all tests
 npm test
@@ -64,45 +61,34 @@ npm test
 # Run tests with coverage
 npm run test:coverage
 
-# Run E2E tests
-npm run test:e2e
-
-# Run Rust tests
-cd src-tauri && cargo test
+# Type check and lint
+npm run typecheck
+npm run lint
 ```
 
 ## Project Structure
 
 ```
 apps/reasondb-client/
-├── src-tauri/           # Rust backend
-│   ├── src/
-│   │   ├── commands/    # Tauri commands
-│   │   ├── api/         # ReasonDB API client
-│   │   ├── db/          # Local SQLite storage
-│   │   └── models/      # Data models
-│   └── Cargo.toml
-├── src/                 # React frontend
+├── src/
 │   ├── components/      # UI components
 │   ├── hooks/           # Custom hooks
-│   ├── stores/          # Zustand stores
-│   └── lib/             # Utilities
-├── package.json
-└── PLAN.md              # Detailed development plan
+│   ├── lib/             # API client, RQL completion, formatting
+│   ├── providers/       # Theme and Monaco
+│   └── stores/          # Zustand stores
+├── src-tauri/           # Desktop shell
+└── public/              # Static hosting config
 ```
+
+The editor grammar lives in `packages/rql-editor`. Its tests read `crates/reasondb-core/src/rql/lexer.rs` and fail when the two disagree.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 |----------|--------|
-| `Cmd/Ctrl+Enter` | Execute query |
-| `Cmd/Ctrl+N` | New query tab |
-| `Cmd/Ctrl+W` | Close tab |
-| `Cmd/Ctrl+S` | Save query |
-| `Cmd/Ctrl+K` | Quick switch connection |
-| `Cmd/Ctrl+P` | Command palette |
-| `Cmd/Ctrl+B` | Toggle sidebar |
+| `Cmd/Ctrl+Enter` | Run the statement at the cursor, or every selected statement |
+| `Ctrl+Space` | Show completions |
 
 ## License
 
-MIT OR Apache-2.0
+Source-available under the [ReasonDB License v1.0](../../LICENSE).
