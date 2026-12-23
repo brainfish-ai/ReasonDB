@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import {
-  createClient,
+  createClientFromConnection,
   type IngestTextRequest,
   type IngestUrlRequest,
   type IngestResponse,
@@ -60,12 +60,7 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
     }
 
     try {
-      const client = createClient({
-        host: conn.host,
-        port: conn.port,
-        apiKey: conn.apiKey,
-        useSsl: conn.ssl,
-      })
+      const client = createClientFromConnection(conn)
 
       let result: JobStatusResponse
       if (job.mode === 'text') {
@@ -89,14 +84,9 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
   function startPolling(
     localId: string,
     serverJobId: string,
-    conn: { host: string; port: number; apiKey?: string; ssl?: boolean },
+    conn: { host: string; port: number; basePath?: string; apiKey?: string; ssl: boolean },
   ) {
-    const client = createClient({
-      host: conn.host,
-      port: conn.port,
-      apiKey: conn.apiKey,
-      useSsl: conn.ssl,
-    })
+    const client = createClientFromConnection(conn)
 
     let isProcessing = false
 
@@ -143,7 +133,7 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
           stopPolling(localId)
           updateJob(localId, {
             status: 'error',
-            error: 'Job lost — server may have restarted',
+            error: 'Job lost. Server may have restarted.',
             completedAt: Date.now(),
           })
           return
@@ -156,7 +146,7 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
           stopPolling(localId)
           updateJob(localId, {
             status: 'error',
-            error: 'Server unreachable — connection lost',
+            error: 'Server unreachable. Connection lost.',
             completedAt: Date.now(),
           })
         } else {

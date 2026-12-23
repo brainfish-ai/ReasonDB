@@ -1,10 +1,10 @@
 /**
- * TraceViewer — Chrome DevTools Performance-style REASON pipeline trace.
+ * TraceViewer: Chrome DevTools Performance-style REASON pipeline trace.
  *
  * Design principles:
  *  - Single scrollable view, no tabs
  *  - Left border accent is the ONLY color signal per phase
- *  - Neutral surface backgrounds — no colored panels
+ *  - Neutral surface backgrounds, no colored panels
  *  - Proportional inline bars show relative document counts
  *  - Nested expand/collapse with vertical guide lines
  *  - Monospace numbers, right-aligned, tabular
@@ -37,10 +37,10 @@ import type {
 
 const PHASE_COLORS: Record<number, { border: string; text: string; bar: string }> = {
   0: { border: 'border-l-overlay-1', text: 'text-overlay-1', bar: 'bg-overlay-1' },
-  1: { border: 'border-l-mauve',     text: 'text-mauve',     bar: 'bg-mauve'     },
-  2: { border: 'border-l-sapphire',  text: 'text-sapphire',  bar: 'bg-sapphire'  },
-  3: { border: 'border-l-peach',     text: 'text-peach',     bar: 'bg-peach'     },
-  4: { border: 'border-l-green',     text: 'text-green',     bar: 'bg-green'     },
+  1: { border: 'border-l-ingest',    text: 'text-ingest',    bar: 'bg-ingest'    },
+  2: { border: 'border-l-blue',      text: 'text-blue',      bar: 'bg-blue'      },
+  3: { border: 'border-l-decision',  text: 'text-decision',  bar: 'bg-decision'  },
+  4: { border: 'border-l-query',     text: 'text-query',     bar: 'bg-query'     },
 }
 
 // ==================== Utilities ====================

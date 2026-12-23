@@ -547,7 +547,7 @@ function TracePathView({ matchedNodes }: { matchedNodes: MatchedNodeResponse[] }
   return (
     <div className="p-4 flex flex-col gap-4">
       <p className="text-[11px] font-semibold uppercase tracking-wider text-overlay-0 mb-1">
-        Agent Reasoning — {matchedNodes.length} matched node{matchedNodes.length !== 1 ? 's' : ''}
+        Agent Reasoning ({matchedNodes.length} matched node{matchedNodes.length !== 1 ? 's' : ''})
       </p>
       {matchedNodes.map((node, i) => (
         <NodeTracePath key={node.node_id || i} node={node} index={i} />

@@ -7,7 +7,7 @@ import { useQueryStore } from '@/stores/queryStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { useTableStore } from '@/stores/tableStore'
 import { useUiStore } from '@/stores/uiStore'
-import { createClient } from '@/lib/api'
+import { createClientFromConnection } from '@/lib/api'
 import { Button } from '@/components/ui/Button'
 import { useMonacoEditor } from '@/providers/useMonacoHooks'
 import { SaveQueryDialog } from './SaveQueryDialog'
@@ -185,12 +185,7 @@ export default function QueryEditor({ onExecute, tabId, initialQuery = '', onQue
       if (onExecute) {
         await onExecute(queries.join(';\n'))
       } else {
-        const client = createClient({
-          host: activeConnection.host,
-          port: activeConnection.port,
-          apiKey: activeConnection.apiKey,
-          useSsl: activeConnection.ssl,
-        })
+        const client = createClientFromConnection(activeConnection)
 
         const allResults: import('@/stores/queryStore').QueryResult[] = []
 
@@ -354,12 +349,7 @@ export default function QueryEditor({ onExecute, tabId, initialQuery = '', onQue
       const segments = getQuerySegments(text)
       if (segments.length === 0) return
 
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
 
       client.validateQueries(segments.map((s) => s.query)).then((results) => {
         const currentModel = editor.getModel()

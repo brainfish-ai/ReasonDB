@@ -15,7 +15,7 @@ import { useTabsStore } from '@/stores/tabsStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { Button } from '@/components/ui/Button'
 import { cn } from '@/lib/utils'
-import { createClient, type TableSummary } from '@/lib/api'
+import { createClientFromConnection, type TableSummary } from '@/lib/api'
 import { setValueFetcher, useSchemaStore } from '@/lib/rql-language'
 import { CreateTableDialog } from '@/components/table/CreateTableDialog'
 import { EditTableDialog } from '@/components/table/EditTableDialog'
@@ -71,11 +71,11 @@ function TableItem({ table, isSelected, onSelect, onViewData, onContextMenu }: T
           {table.name}
         </span>
 
-        <span className="text-xs text-overlay-0">
+        <span className="text-xs text-overlay-0 shrink-0 group-hover:hidden">
           {table.document_count.toLocaleString()} docs
         </span>
 
-        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
           <button
             onClick={(e) => {
               e.stopPropagation()
@@ -190,12 +190,7 @@ export function TableBrowser() {
     setIsDeleting(true)
     setDeleteError(null)
     try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
       await client.deleteTable(deletingTable.id, true)
       deleteTableFromStore(deletingTable.id)
       setDeletingTable(null)
@@ -227,12 +222,7 @@ export function TableBrowser() {
     setTablesError(null)
 
     try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
 
       const response = await client.listTables()
       const storeTables = response.tables.map(apiTableToStoreTable)
@@ -274,12 +264,7 @@ export function TableBrowser() {
     const { addMetadataFields } = useSchemaStore.getState()
 
     const fetchMetadataSchemas = async () => {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
 
       for (const table of tables) {
         try {
@@ -300,12 +285,7 @@ export function TableBrowser() {
   useEffect(() => {
     if (!activeConnection) return
 
-    const client = createClient({
-      host: activeConnection.host,
-      port: activeConnection.port,
-      apiKey: activeConnection.apiKey,
-      useSsl: activeConnection.ssl,
-    })
+    const client = createClientFromConnection(activeConnection)
 
     setValueFetcher(async (tableId: string, column: string) => {
       const response = await client.getColumnValues(tableId, column)

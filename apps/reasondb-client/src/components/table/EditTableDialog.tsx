@@ -13,7 +13,7 @@ import { Label } from '@/components/ui/Label'
 import { Plus, Trash } from '@phosphor-icons/react'
 import { useTableStore, type Table } from '@/stores/tableStore'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { createClient } from '@/lib/api'
+import { createClientFromConnection } from '@/lib/api'
 
 interface MetadataEntry {
   key: string
@@ -71,16 +71,11 @@ export function EditTableDialog({ open, onOpenChange, table }: EditTableDialogPr
     const fetchDetails = async () => {
       setIsFetching(true)
       try {
-        const client = createClient({
-          host: activeConnection.host,
-          port: activeConnection.port,
-          apiKey: activeConnection.apiKey,
-          useSsl: activeConnection.ssl,
-        })
+        const client = createClientFromConnection(activeConnection)
         const detail = await client.getTable(table.id)
         setMetadataEntries(metadataToEntries(detail.metadata))
       } catch {
-        // Non-critical — user can still edit name/description
+        // Non-critical: user can still edit name and description.
       } finally {
         setIsFetching(false)
       }
@@ -111,12 +106,7 @@ export function EditTableDialog({ open, onOpenChange, table }: EditTableDialogPr
     setError(null)
 
     try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
 
       const metadata = entriesToMetadata(metadataEntries)
 

@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/Label'
 import { Plus, Trash } from '@phosphor-icons/react'
 import { useTableStore, type Document } from '@/stores/tableStore'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { createClient } from '@/lib/api'
+import { createClientFromConnection } from '@/lib/api'
 
 interface MetadataEntry {
   key: string
@@ -93,12 +93,7 @@ export function EditDocumentDialog({ open, onOpenChange, document }: EditDocumen
     setError(null)
 
     try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
 
       const tags = tagsInput
         .split(',')

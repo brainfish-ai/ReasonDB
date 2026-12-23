@@ -9,6 +9,7 @@ import {
 import { useUiStore, type Theme } from '@/stores/uiStore'
 import { cn } from '@/lib/utils'
 import type { Connection } from '@/stores/connectionStore'
+import { formatServerUrl } from '@/lib/runtime'
 import logoUrl from '@/assets/logo.svg'
 
 interface TitleBarProps {
@@ -61,11 +62,11 @@ export function TitleBar({ connection }: TitleBarProps) {
       {/* Center - Connection status */}
       <div className="flex-1 flex items-center justify-center gap-2">
         {connection ? (
-          <div className="flex items-center gap-2 px-3 py-1 rounded-md bg-surface-0" role="status">
+          <div className="flex items-center gap-2 px-3 py-1 rounded-md bg-surface-0 border border-border/60" role="status">
             <PlugsConnected size={14} weight="fill" className="text-green" aria-hidden="true" />
-            <span className="text-xs text-subtext-1">{connection.name}</span>
-            <span className="text-xs text-overlay-0">
-              ({connection.host}:{connection.port})
+            <span className="text-xs font-medium text-subtext-1">{connection.name}</span>
+            <span className="text-xs font-mono text-overlay-0">
+              {formatServerUrl(connection)}
             </span>
           </div>
         ) : (
@@ -76,7 +77,7 @@ export function TitleBar({ connection }: TitleBarProps) {
         )}
       </div>
 
-      {/* Right section — theme toggle */}
+      {/* Right section: theme toggle */}
       <div className="flex items-center px-2">
         <button
           onClick={cycleTheme}

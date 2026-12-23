@@ -1,7 +1,7 @@
 import { useCallback, useEffect } from 'react'
 import { useTableStore, type Document } from '@/stores/tableStore'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { createClient, type TableDocumentSummary } from '@/lib/api'
+import { createClientFromConnection, type TableDocumentSummary } from '@/lib/api'
 import { updateTableMetadataFieldsFromSchema } from '@/lib/rql-language'
 
 // Track which tables have had their metadata schema fetched to prevent repeated requests
@@ -57,12 +57,7 @@ export function useDocuments(tableId: string) {
     setDocuments([], 0)
 
     try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
 
       const response = await client.getTableDocuments(tableId, { forceRefresh })
       const storeDocs = response.documents.map(apiDocumentToStoreDocument)

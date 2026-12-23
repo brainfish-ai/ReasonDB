@@ -8,7 +8,6 @@ import {
   WarningCircle,
   GithubLogo,
 } from '@phosphor-icons/react'
-import { open } from '@tauri-apps/plugin-shell'
 import { cn } from '@/lib/utils'
 import { useConnectionStore, type Connection } from '@/stores/connectionStore'
 import { useUiStore } from '@/stores/uiStore'
@@ -19,8 +18,9 @@ import { ConnectionList } from '@/components/connection/ConnectionList'
 import { ConnectionForm } from '@/components/connection/ConnectionForm'
 import { ApiKeyPromptDialog } from '@/components/connection/ApiKeyPromptDialog'
 import { TableBrowser } from '@/components/table/TableBrowser'
-import { createClient, setClient, removeClient, type ReasonDBClient } from '@/lib/api'
+import { createClientFromConnection, setClient, removeClient, type ReasonDBClient } from '@/lib/api'
 import { storeApiKey } from '@/lib/keychain'
+import { openExternalUrl } from '@/lib/runtime'
 
 export function Sidebar() {
   const { 
@@ -34,7 +34,7 @@ export function Sidebar() {
   const { history, savedQueries } = useQueryStore()
   const [editingConnection, setEditingConnection] = useState<Connection | undefined>()
 
-  // Pending auth — set when a server requires auth but the connection has no key
+  // Pending auth when a server requires auth and the connection has no key
   const [pendingAuthConnection, setPendingAuthConnection] = useState<Connection | null>(null)
   const pendingClientRef = useRef<ReasonDBClient | null>(null)
 
@@ -43,12 +43,7 @@ export function Sidebar() {
     setConnectionError(null)
 
     try {
-      const client = createClient({
-        host: connection.host,
-        port: connection.port,
-        apiKey: connection.apiKey,
-        useSsl: connection.ssl,
-      })
+      const client = createClientFromConnection(connection)
 
       const result = await client.testConnection()
 
@@ -77,23 +72,21 @@ export function Sidebar() {
     }
   }
 
-  const handleApiKeySubmit = async (apiKey: string): Promise<boolean> => {
+  const handleApiKeySubmit = async (apiKey: string, remember: boolean): Promise<boolean> => {
     if (!pendingAuthConnection || !pendingClientRef.current) return false
 
     const client = pendingClientRef.current
     client.updateApiKey(apiKey)
 
-    // Validate the key by making a real authenticated request
+    // Validate the key by making a real uncached authenticated request
     try {
-      await client.listTables()
+      await client.listTables(true)
     } catch {
-      // 401/403 or other error — key is invalid or request failed
       return false
     }
 
-    // Key is valid — persist to OS keychain and update in-memory store
-    await storeApiKey(pendingAuthConnection.id, apiKey)
-    updateConnection(pendingAuthConnection.id, { apiKey })
+    await storeApiKey(pendingAuthConnection.id, apiKey, { remember })
+    updateConnection(pendingAuthConnection.id, { apiKey, rememberApiKey: remember })
     setClient(pendingAuthConnection.id, client)
     setActiveConnection(pendingAuthConnection.id)
     setPendingAuthConnection(null)
@@ -204,7 +197,7 @@ export function Sidebar() {
       <div className="border-t border-border p-3 space-y-1">
         {!activeConnectionId && (
           <button
-            onClick={() => open('https://github.com/brainfish-ai/ReasonDB')}
+            onClick={() => openExternalUrl('https://github.com/brainfish-ai/ReasonDB')}
             className={cn(
               'w-full flex items-center gap-2 px-3 py-2 text-sm rounded-md',
               'text-subtext-1 hover:text-text hover:bg-surface-0 transition-colors'

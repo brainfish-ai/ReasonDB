@@ -5,9 +5,16 @@
  * Includes request caching to reduce API calls and prevent rate limiting.
  */
 
+import {
+  buildServerBaseUrl,
+  classifyBrowserFetchError,
+  isTauriRuntime,
+} from '@/lib/runtime'
+
 export interface ApiConfig {
   host: string
   port: number
+  basePath?: string
   apiKey?: string
   useSsl?: boolean
 }
@@ -72,12 +79,12 @@ class RequestCache {
   /**
    * Generate cache key from request details
    */
-  private getCacheKey(baseUrl: string, endpoint: string, options?: RequestInit): string {
+  private getCacheKey(baseUrl: string, endpoint: string, options?: RequestInit, keyScope = ''): string {
     const method = options?.method || 'GET'
     const body = options?.body ? JSON.stringify(options.body) : ''
-    return `${method}:${baseUrl}${endpoint}:${body}`
+    return `${method}:${baseUrl}:${keyScope}:${endpoint}:${body}`
   }
-  
+
   /**
    * Check if an endpoint should be cached
    */
@@ -85,39 +92,39 @@ class RequestCache {
     // Only cache GET requests
     return this.config.enabled && method === 'GET'
   }
-  
+
   /**
    * Get cached response if valid
    */
-  get<T>(baseUrl: string, endpoint: string, options?: RequestInit): T | null {
+  get<T>(baseUrl: string, endpoint: string, options?: RequestInit, keyScope = ''): T | null {
     if (!this.shouldCache(options?.method || 'GET')) {
       return null
     }
-    
-    const key = this.getCacheKey(baseUrl, endpoint, options)
+
+    const key = this.getCacheKey(baseUrl, endpoint, options, keyScope)
     const entry = this.cache.get(key) as CacheEntry<T> | undefined
-    
+
     if (!entry) {
       return null
     }
-    
+
     // Check if expired
     if (Date.now() > entry.expiresAt) {
       this.cache.delete(key)
       return null
     }
-    
+
     return entry.data
   }
-  
+
   /**
    * Store response in cache
    */
-  set<T>(baseUrl: string, endpoint: string, data: T, options?: RequestInit): void {
+  set<T>(baseUrl: string, endpoint: string, data: T, options?: RequestInit, keyScope = ''): void {
     if (!this.shouldCache(options?.method || 'GET')) {
       return
     }
-    
+
     // Enforce max entries
     if (this.cache.size >= this.config.maxEntries) {
       // Remove oldest entries
@@ -125,8 +132,8 @@ class RequestCache {
       const keys = Array.from(this.cache.keys()).slice(0, entriesToRemove)
       keys.forEach(key => this.cache.delete(key))
     }
-    
-    const key = this.getCacheKey(baseUrl, endpoint, options)
+
+    const key = this.getCacheKey(baseUrl, endpoint, options, keyScope)
     const ttl = this.getTTL(endpoint)
     const now = Date.now()
     
@@ -686,10 +693,11 @@ function isEmptyResponse(data: unknown): boolean {
 class ReasonDBClient {
   private baseUrl: string
   private apiKey?: string
+  private config: ApiConfig
 
   constructor(config: ApiConfig) {
-    const protocol = config.useSsl ? 'https' : 'http'
-    this.baseUrl = `${protocol}://${config.host}:${config.port}`
+    this.config = config
+    this.baseUrl = buildServerBaseUrl(config)
     this.apiKey = config.apiKey
   }
 
@@ -706,8 +714,9 @@ class ReasonDBClient {
   ): Promise<T> {
     const method = options.method || 'GET'
     
+    const keyScope = this.apiKey ?? ''
     if (method === 'GET' && !skipCache) {
-      const cached = requestCache.get<T>(this.baseUrl, endpoint, options)
+      const cached = requestCache.get<T>(this.baseUrl, endpoint, options, keyScope)
       if (cached !== null) {
         return cached
       }
@@ -747,7 +756,7 @@ class ReasonDBClient {
     
     if (method === 'GET') {
       if (!isEmptyResponse(data)) {
-        requestCache.set(this.baseUrl, endpoint, data, options)
+        requestCache.set(this.baseUrl, endpoint, data, options, keyScope)
       }
     } else {
       requestCache.invalidate(method, endpoint)
@@ -777,7 +786,10 @@ class ReasonDBClient {
    * Called after a successful auth prompt so the client can make authenticated requests.
    */
   updateApiKey(apiKey: string): void {
-    this.apiKey = apiKey
+    if (this.apiKey !== apiKey) {
+      this.apiKey = apiKey
+      requestCache.clear()
+    }
   }
 
   /**
@@ -797,7 +809,7 @@ class ReasonDBClient {
       }
       return { authRequired: false }
     } catch {
-      // Network error — treat as no auth required so we don't block the flow
+      // Network error: treat as no auth required so we do not block the flow
       return { authRequired: false }
     }
   }
@@ -810,21 +822,23 @@ class ReasonDBClient {
   async testConnection(): Promise<{ success: boolean; version?: string; error?: string }> {
     const url = `${this.baseUrl}/health`
 
-    try {
-      const { Command } = await import('@tauri-apps/plugin-shell')
-      const args = ['-s', '-m', '5', url]
-      if (this.apiKey) {
-        args.push('-H', `X-API-Key: ${this.apiKey}`)
-      }
-      const output = await Command.create('curl', args).execute()
+    if (isTauriRuntime()) {
+      try {
+        const { Command } = await import('@tauri-apps/plugin-shell')
+        const args = ['-s', '-m', '5', url]
+        if (this.apiKey) {
+          args.push('-H', `X-API-Key: ${this.apiKey}`)
+        }
+        const output = await Command.create('curl', args).execute()
 
-      if (output.code !== 0) {
-        return { success: false, error: output.stderr.trim() || 'curl failed' }
-      }
+        if (output.code !== 0) {
+          return { success: false, error: output.stderr.trim() || 'curl failed' }
+        }
 
-      return this.parseHealthBody(output.stdout.trim())
-    } catch {
-      // Fallback to fetch when running outside Tauri (e.g. browser dev mode)
+        return this.parseHealthBody(output.stdout.trim())
+      } catch {
+        // Fallback to fetch if shell plugin fails
+      }
     }
 
     const controller = new AbortController()
@@ -845,12 +859,9 @@ class ReasonDBClient {
       const text = await response.text()
       return this.parseHealthBody(text)
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        return { success: false, error: 'Connection timed out' }
-      }
       return {
         success: false,
-        error: error instanceof Error ? error.message : 'Connection failed',
+        error: classifyBrowserFetchError(error, this.config),
       }
     } finally {
       clearTimeout(timeoutId)
@@ -1074,8 +1085,8 @@ class ReasonDBClient {
   ): Promise<QueryResult> {
     const cleanQuery = query.trim().replace(/;+$/, '').trim()
 
-    // Tauri path — route through native reqwest to bypass WKWebView timeout.
-    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+    // Tauri path: route through native reqwest to bypass WKWebView timeout.
+    if (isTauriRuntime()) {
       const { invoke, Channel } = await import('@tauri-apps/api/core')
       const channel = new Channel<ReasonProgressEvent>()
       channel.onmessage = (event) => onProgress(event)
@@ -1172,7 +1183,7 @@ class ReasonDBClient {
             }
           }
 
-          // Flush decoder — handles servers that omit the trailing blank line.
+          // Flush decoder to handle servers that omit the trailing blank line.
           buffer += decoder.decode()
           if (buffer.trim()) {
             let eventType = ''
@@ -1372,6 +1383,22 @@ const clients = new Map<string, ReasonDBClient>()
 
 export function createClient(config: ApiConfig): ReasonDBClient {
   return new ReasonDBClient(config)
+}
+
+export function createClientFromConnection(connection: {
+  host: string
+  port: number
+  basePath?: string
+  apiKey?: string
+  ssl: boolean
+}): ReasonDBClient {
+  return new ReasonDBClient({
+    host: connection.host,
+    port: connection.port,
+    basePath: connection.basePath,
+    apiKey: connection.apiKey,
+    useSsl: connection.ssl,
+  })
 }
 
 export function getClient(connectionId: string): ReasonDBClient | undefined {

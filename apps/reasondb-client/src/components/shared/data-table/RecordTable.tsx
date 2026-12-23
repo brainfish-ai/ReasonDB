@@ -22,7 +22,7 @@ import { TablePagination } from './TablePagination'
 import { JsonDetailSidebar } from '@/components/table/JsonDetailSidebar'
 import { ReasonDetailSidebar } from './ReasonDetailSidebar'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { createClient } from '@/lib/api'
+import { createClientFromConnection } from '@/lib/api'
 import type { MatchedNodeResponse } from '@/lib/api'
 
 // ==================== Types ====================
@@ -123,7 +123,7 @@ function CellRenderer({ columnName, value, row, onMetadataClick, onContentClick 
   if (columnName === 'tags') {
     const tags = value as string[] | undefined
     if (!tags || tags.length === 0) {
-      return <span className="text-overlay-0 italic">—</span>
+      return <span className="text-overlay-0 italic">-</span>
     }
     const displayTags = tags.slice(0, 3)
     const remaining = tags.length - 3
@@ -138,7 +138,7 @@ function CellRenderer({ columnName, value, row, onMetadataClick, onContentClick 
   if (columnName === 'metadata') {
     const metadata = value as Record<string, unknown> | undefined
     if (!metadata || Object.keys(metadata).length === 0) {
-      return <span className="text-overlay-0 italic">—</span>
+      return <span className="text-overlay-0 italic">-</span>
     }
     const keys = Object.keys(metadata)
     const preview = keys.slice(0, 2).join(', ')
@@ -189,7 +189,7 @@ function CellRenderer({ columnName, value, row, onMetadataClick, onContentClick 
   // Matched nodes column (REASON) - compact badge consistent with total_nodes
   if (columnName === 'matched_nodes') {
     const nodes = value as MatchedNodeResponse[] | undefined
-    if (!nodes || nodes.length === 0) return <span className="text-overlay-0 italic">—</span>
+    if (!nodes || nodes.length === 0) return <span className="text-overlay-0 italic">-</span>
     const topTitle = nodes[0]?.title
     return (
       <button
@@ -212,7 +212,7 @@ function CellRenderer({ columnName, value, row, onMetadataClick, onContentClick 
 
   // Confidence column (REASON) - percentage badge
   if (columnName === 'confidence') {
-    if (value == null) return <span className="text-overlay-0 italic">—</span>
+    if (value == null) return <span className="text-overlay-0 italic">-</span>
     const pct = Math.round((value as number) * 100)
     const color = pct >= 70 ? 'text-green' : pct >= 40 ? 'text-yellow' : 'text-overlay-1'
     return <span className={`font-mono text-xs ${color}`}>{pct}%</span>
@@ -220,7 +220,7 @@ function CellRenderer({ columnName, value, row, onMetadataClick, onContentClick 
 
   // Date columns - formatted and colored
   if (columnName === 'created_at' || columnName.endsWith('_at')) {
-    if (!value) return <span className="text-overlay-0 italic">—</span>
+    if (!value) return <span className="text-overlay-0 italic">-</span>
     return (
       <span className="text-sky text-sm">
         {new Date(value as string).toLocaleDateString()}
@@ -230,7 +230,7 @@ function CellRenderer({ columnName, value, row, onMetadataClick, onContentClick 
 
   // Default rendering
   if (value === null) return <span className="text-overlay-0 italic">null</span>
-  if (value === undefined) return <span className="text-overlay-0 italic">—</span>
+  if (value === undefined) return <span className="text-overlay-0 italic">-</span>
   if (typeof value === 'boolean') {
     return <span className={value ? 'text-green' : 'text-red'}>{String(value)}</span>
   }
@@ -359,12 +359,7 @@ export function RecordTable({
     })
 
     try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
 
       const tree = await client.getDocumentTree(docId)
       

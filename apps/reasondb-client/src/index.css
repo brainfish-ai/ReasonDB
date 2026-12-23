@@ -1,42 +1,47 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
-/* Dark Theme — near-black & white, zinc-neutral, WCAG AAA */
+/* Dark Theme: slate/ink surfaces with blue ingest, emerald query, amber decision */
 @theme {
-  /* Base colors — true neutral zinc scale */
-  --color-base: #09090b;
-  --color-mantle: #0c0c0e;
-  --color-crust: #050507;
-  --color-surface-0: #18181b;
-  --color-surface-1: #27272a;
-  --color-surface-2: #3f3f46;
-  --color-overlay-0: #a1a1aa;
-  --color-overlay-1: #d4d4d8;
-  --color-overlay-2: #e4e4e7;
-  --color-text: #fafafa;
-  --color-subtext-0: #d4d4d8;
-  --color-subtext-1: #e4e4e7;
+  /* Base slate/ink scale */
+  --color-base: #0b0f14;
+  --color-mantle: #0f1620;
+  --color-crust: #070a0e;
+  --color-surface-0: #151e29;
+  --color-surface-1: #1f2a38;
+  --color-surface-2: #334155;
+  --color-overlay-0: #94a3b8;
+  --color-overlay-1: #cbd5e1;
+  --color-overlay-2: #e2e8f0;
+  --color-text: #f1f5f9;
+  --color-subtext-0: #cbd5e1;
+  --color-subtext-1: #e2e8f0;
 
-  /* Accent colors — vivid on near-black for clear meaning */
+  /* Semantic accents */
+  --color-ingest: #3b82f6;
+  --color-query: #10b981;
+  --color-decision: #f59e0b;
+
+  /* Compatible token aliases mapped to slate/blue/emerald/amber */
   --color-rosewater: #fecdd3;
   --color-flamingo: #fda4af;
-  --color-pink: #f9a8d4;
-  --color-mauve: #a78bfa;
+  --color-pink: #fbbf24;
+  --color-mauve: #34d399;
   --color-red: #f87171;
   --color-maroon: #fca5a5;
-  --color-peach: #fdba74;
-  --color-yellow: #fde047;
-  --color-green: #4ade80;
-  --color-teal: #5eead4;
+  --color-peach: #fbbf24;
+  --color-yellow: #f59e0b;
+  --color-green: #10b981;
+  --color-teal: #2dd4bf;
   --color-sky: #38bdf8;
-  --color-sapphire: #22d3ee;
+  --color-sapphire: #3b82f6;
   --color-blue: #60a5fa;
-  --color-lavender: #c4b5fd;
+  --color-lavender: #93c5fd;
 
-  /* Semantic colors */
-  --color-primary: #FA5053;
-  --color-secondary: var(--color-blue);
-  --color-accent: var(--color-sapphire);
+  /* Semantic UI colors */
+  --color-primary: #10b981;
+  --color-secondary: #3b82f6;
+  --color-accent: #f59e0b;
   --color-muted: var(--color-overlay-0);
   --color-muted-foreground: var(--color-overlay-1);
   --color-background: var(--color-base);
@@ -47,11 +52,11 @@
   --color-popover-foreground: var(--color-text);
   --color-border: var(--color-surface-1);
   --color-input: var(--color-surface-1);
-  --color-ring: #FA5053;
+  --color-ring: #10b981;
   --color-destructive: var(--color-red);
   --color-success: var(--color-green);
   --color-warning: var(--color-yellow);
-  --color-info: var(--color-sky);
+  --color-info: var(--color-blue);
 
   /* Font family */
   --font-sans: 'Inter', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -71,40 +76,45 @@
   --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.3), 0 4px 6px -4px rgb(0 0 0 / 0.2);
 }
 
-/* Light theme — near-white & black, neutral scale */
+/* Light theme: crisp slate scale with accessible emerald/blue/amber accents */
 [data-theme="light"] {
-  --color-base: #fafafa;
-  --color-mantle: #f5f5f5;
-  --color-crust: #e5e5e5;
-  --color-surface-0: #e5e5e5;
-  --color-surface-1: #d4d4d4;
-  --color-surface-2: #a3a3a3;
-  --color-overlay-0: #525252;
-  --color-overlay-1: #404040;
-  --color-overlay-2: #262626;
-  --color-text: #0a0a0a;
-  --color-subtext-0: #262626;
-  --color-subtext-1: #171717;
-  --color-mauve: #7c3aed;
+  --color-base: #f8fafc;
+  --color-mantle: #f1f5f9;
+  --color-crust: #e2e8f0;
+  --color-surface-0: #ffffff;
+  --color-surface-1: #e2e8f0;
+  --color-surface-2: #cbd5e1;
+  --color-overlay-0: #526071;
+  --color-overlay-1: #475569;
+  --color-overlay-2: #1e293b;
+  --color-text: #0f172a;
+  --color-subtext-0: #334155;
+  --color-subtext-1: #1e293b;
+  --color-ingest: #2563eb;
+  --color-query: #059669;
+  --color-decision: #d97706;
+  --color-mauve: #059669;
   --color-blue: #2563eb;
-  --color-sapphire: #0891b2;
+  --color-sapphire: #2563eb;
   --color-red: #dc2626;
-  --color-green: #16a34a;
-  --color-yellow: #ca8a04;
+  --color-green: #059669;
+  --color-yellow: #d97706;
   --color-sky: #0284c7;
-  --color-pink: #db2777;
-  --color-peach: #ea580c;
+  --color-pink: #d97706;
+  --color-peach: #d97706;
   --color-teal: #0d9488;
-  --color-lavender: #6d28d9;
+  --color-lavender: #2563eb;
   --color-rosewater: #9f1239;
   --color-flamingo: #be123c;
   --color-maroon: #b91c1c;
-  --color-primary: #DC3545;
-  --color-ring: #DC3545;
-  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-  --shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
-  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
-  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+  --color-primary: #059669;
+  --color-secondary: #2563eb;
+  --color-accent: #d97706;
+  --color-ring: #059669;
+  --shadow-sm: 0 1px 2px 0 rgb(15 23 42 / 0.06);
+  --shadow: 0 1px 3px 0 rgb(15 23 42 / 0.1), 0 1px 2px -1px rgb(15 23 42 / 0.06);
+  --shadow-md: 0 4px 6px -1px rgb(15 23 42 / 0.1), 0 2px 4px -2px rgb(15 23 42 / 0.06);
+  --shadow-lg: 0 10px 15px -3px rgb(15 23 42 / 0.1), 0 4px 6px -4px rgb(15 23 42 / 0.06);
 }
 
 /* Base styles */
@@ -179,7 +189,7 @@ body {
   color: var(--color-crust);
 }
 
-/* Focus visible — universal ring */
+/* Focus visible ring */
 :focus-visible {
   outline: 2px solid var(--color-ring);
   outline-offset: 2px;
@@ -213,5 +223,5 @@ select:focus-visible {
 
 /* Monaco editor: active statement highlight */
 .active-statement-highlight {
-  background-color: rgba(137, 180, 250, 0.06);
+  background-color: rgba(16, 185, 129, 0.08);
 }

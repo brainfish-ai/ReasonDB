@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TitleBar } from '@/components/layout/TitleBar'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { MainPanel } from '@/components/layout/MainPanel'
@@ -8,7 +8,7 @@ import { useUiStore } from '@/stores/uiStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { useMemoryDiagnostics } from '@/hooks/useMemoryDiagnostics'
 import { MonacoProvider } from '@/providers/MonacoProvider'
-import { createClient, setClient } from '@/lib/api'
+import { createClientFromConnection, setClient } from '@/lib/api'
 import { getApiKey } from '@/lib/keychain'
 
 function App() {
@@ -18,38 +18,43 @@ function App() {
 
   const activeConnection = connections.find((c) => c.id === activeConnectionId)
 
-  // Rehydrate API keys from the OS keychain into the in-memory connection store.
-  // Runs once on mount — keys are stripped from localStorage (see connectionStore)
-  // so this is the only persistent source.
+  // Rehydrate API keys from Tauri store or browser session/local storage into memory.
+  // Keys are stripped from the main connection list blob (see connectionStore).
+  const [keysHydrated, setKeysHydrated] = useState(false)
   useEffect(() => {
-    connections.forEach(async (conn) => {
-      if (conn.apiKey) return // already in memory
-      try {
-        const key = await getApiKey(conn.id)
-        if (key) updateConnection(conn.id, { apiKey: key })
-      } catch {
-        // keychain unavailable or entry missing — silently ignore
-      }
-    })
+    let cancelled = false
+    const hydrate = async () => {
+      await Promise.all(
+        connections.map(async (conn) => {
+          if (conn.apiKey) return
+          try {
+            const key = await getApiKey(conn.id)
+            if (key && !cancelled) updateConnection(conn.id, { apiKey: key })
+          } catch {
+            // Storage unavailable or entry missing.
+          }
+        }),
+      )
+      if (!cancelled) setKeysHydrated(true)
+    }
+    hydrate()
+    return () => {
+      cancelled = true
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []) // intentionally run once on mount only
 
   // On startup (or whenever activeConnectionId changes), verify the connection
-  // is reachable. If the server is down or the persisted ID is stale, clear it
-  // so the user lands on the welcome screen instead of a broken session.
+  // is reachable once stored API keys have finished loading.
   const lastCheckedId = useRef<string | null>(null)
   useEffect(() => {
+    if (!keysHydrated) return
     if (!activeConnectionId || !activeConnection) return
     if (lastCheckedId.current === activeConnectionId) return
 
     lastCheckedId.current = activeConnectionId
 
-    const client = createClient({
-      host: activeConnection.host,
-      port: activeConnection.port,
-      apiKey: activeConnection.apiKey,
-      useSsl: activeConnection.ssl,
-    })
+    const client = createClientFromConnection(activeConnection)
 
     client.testConnection().then(async (result) => {
       if (!result.success) {
@@ -72,7 +77,7 @@ function App() {
     }).catch(() => {
       setActiveConnection(null)
     })
-  }, [activeConnectionId, activeConnection, setActiveConnection])
+  }, [keysHydrated, activeConnectionId, activeConnection, setActiveConnection])
 
   useEffect(() => {
     const root = document.documentElement

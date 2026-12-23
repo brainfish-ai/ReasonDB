@@ -81,7 +81,7 @@ export function createColumns({ onSelectCell, onLoadContent }: ColumnOptions): C
             title="Click to view document tree"
           >
             <TreeStructure size={11} className="shrink-0" />
-            <span>{totalNodes} nodes</span>
+            <span>{typeof totalNodes === 'number' ? `${totalNodes} nodes` : 'Tree'}</span>
           </button>
         )
       },
@@ -94,7 +94,7 @@ export function createColumns({ onSelectCell, onLoadContent }: ColumnOptions): C
       cell: ({ row }) => {
         const tags = row.original.data.tags as string[] | undefined
         if (!tags || tags.length === 0) {
-          return <span className="text-overlay-0 italic">—</span>
+          return <span className="text-overlay-0 italic">-</span>
         }
         const displayTags = tags.slice(0, 3)
         const remaining = tags.length - 3
@@ -115,7 +115,7 @@ export function createColumns({ onSelectCell, onLoadContent }: ColumnOptions): C
         const docTitle = row.original.data.title || row.original.id
 
         if (!metadata || Object.keys(metadata).length === 0) {
-          return <span className="text-overlay-0 italic">—</span>
+          return <span className="text-overlay-0 italic">-</span>
         }
 
         const keys = Object.keys(metadata)
@@ -154,9 +154,9 @@ export function createColumns({ onSelectCell, onLoadContent }: ColumnOptions): C
       header: ({ column }) => <SortableHeader column={column} label="created" />,
       cell: ({ row }) => {
         const date = row.original.data.created_at
-        if (!date) return <span className="text-overlay-0 italic">—</span>
+        if (!date) return <span className="text-overlay-0 italic">-</span>
         return (
-          <span className="text-sky text-sm">
+          <span className="text-subtext-0 text-sm">
             {new Date(date as string).toLocaleDateString()}
           </span>
         )

@@ -10,7 +10,7 @@ import { useQueryStore } from '@/stores/queryStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { RecordTable } from '@/components/shared/data-table'
 import { TraceViewer } from '@/components/shared/TraceViewer'
-import { createClient } from '@/lib/api'
+import { createClientFromConnection } from '@/lib/api'
 import type { QueryTrace } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
@@ -91,12 +91,7 @@ function ResultPanel({
     setTraceLoading(true)
     setTraceError(null)
     try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
       const trace = await client.getTrace(tableId, result.traceId)
       setTraceData(trace)
       fetchedTraceIdRef.current = result.traceId

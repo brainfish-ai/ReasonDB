@@ -8,6 +8,7 @@ import {
 } from '@phosphor-icons/react'
 import type { Connection } from '@/stores/connectionStore'
 import { getClient } from '@/lib/api'
+import { formatServerUrl } from '@/lib/runtime'
 
 interface StatusBarProps {
   connection?: Connection
@@ -54,7 +55,7 @@ export function StatusBar({ connection }: StatusBarProps) {
           version: healthRes.version ?? '',
         })
       } catch {
-        // Stats are best-effort — don't surface errors here.
+        // Stats are best-effort; do not surface errors here.
       }
     }
 
@@ -77,8 +78,7 @@ export function StatusBar({ connection }: StatusBarProps) {
               <CheckCircle size={14} weight="fill" className="text-green" aria-hidden="true" />
               <span className="text-subtext-0">
                 Connected to{' '}
-                <span className="text-text font-medium">{connection.host}</span>
-                :<span className="text-text">{connection.port}</span>
+                <span className="text-text font-mono font-medium">{formatServerUrl(connection)}</span>
               </span>
             </>
           ) : (

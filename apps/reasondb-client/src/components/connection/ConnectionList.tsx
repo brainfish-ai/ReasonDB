@@ -11,6 +11,7 @@ import {
 } from '@phosphor-icons/react'
 import { useConnectionStore, type Connection } from '@/stores/connectionStore'
 import { cn } from '@/lib/utils'
+import { formatServerUrl } from '@/lib/runtime'
 
 interface ConnectionListProps {
   onEdit: (connection: Connection) => void
@@ -139,7 +140,7 @@ export function ConnectionList({ onEdit, onConnect }: ConnectionListProps) {
         <Database size={48} className="text-overlay-0 mb-3" weight="duotone" aria-hidden="true" />
         <p className="text-sm text-subtext-0">No connections yet</p>
         <p className="text-xs text-overlay-0 mt-1">
-          Click "New Connection" to get started
+          Click + above to add a server
         </p>
       </div>
     )
@@ -288,7 +289,7 @@ function ConnectionItem({
       onBlur={() => setShowActions(false)}
       role="button"
       tabIndex={0}
-      aria-label={`${connection.name} (${connection.host}:${connection.port})${isActive ? ' — connected' : ''}`}
+      aria-label={`${connection.name} (${formatServerUrl(connection)})${isActive ? ' connected' : ''}`}
     >
       {isActive ? (
         <PlugsConnected
@@ -300,15 +301,15 @@ function ConnectionItem({
       ) : (
         <div
           className="w-2.5 h-2.5 rounded-full shrink-0"
-          style={{ backgroundColor: connection.color || '#60a5fa' }}
+          style={{ backgroundColor: connection.color || '#10b981' }}
           aria-hidden="true"
         />
       )}
 
       <div className="flex-1 min-w-0">
         <span className="text-sm font-medium truncate block">{connection.name}</span>
-        <span className="text-xs text-overlay-0 truncate block">
-          {connection.host}:{connection.port}
+        <span className="text-xs font-mono text-overlay-0 truncate block">
+          {formatServerUrl(connection)}
         </span>
       </div>
 

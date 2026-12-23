@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { Gear, FloppyDisk, ArrowCounterClockwise, CircleNotch, CheckCircle, WarningCircle, Plugs } from '@phosphor-icons/react'
 import { cn } from '@/lib/utils'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { getClient, createClient, setClient, type LlmModelConfig, type LlmSettings as LlmSettingsType, type LlmTestStatus, type ChunkStrategy } from '@/lib/api'
+import { getClient, createClientFromConnection, setClient, type LlmModelConfig, type LlmSettings as LlmSettingsType, type LlmTestStatus, type ChunkStrategy } from '@/lib/api'
 import { useLlmHealthStore } from '@/stores/llmHealthStore'
 import {
   Select,
@@ -21,7 +21,7 @@ const CHUNK_STRATEGIES: { value: ChunkStrategy; label: string; description: stri
   {
     value: 'markdown_aware',
     label: 'Markdown-Aware',
-    description: 'Splits at CommonMark structural boundaries (headings, paragraphs, code blocks). Fully deterministic — no LLM required.',
+    description: 'Splits at CommonMark structural boundaries (headings, paragraphs, code blocks). Deterministic, no LLM required.',
   },
 ]
 
@@ -56,9 +56,6 @@ const PROVIDER_MODELS: Record<string, { value: string; label: string }[]> = {
     { value: 'o4-mini', label: 'o4-mini' },
     { value: 'o3-mini', label: 'o3-mini' },
     { value: 'o1', label: 'o1' },
-    // GPT-4o (still active)
-    { value: 'gpt-4o', label: 'GPT-4o' },
-    { value: 'gpt-4o-mini', label: 'GPT-4o Mini' },
   ],
   anthropic: [
     // Claude 4.6 (latest, Feb 2026)
@@ -165,7 +162,7 @@ const PROVIDER_MODELS: Record<string, { value: string; label: string }[]> = {
 
 const CUSTOM_MODEL_VALUE = '__custom__'
 
-/** Matches the sentinel values produced by the server's mask_key() — "xxxx...xxxx" or "****" */
+/** Matches the sentinel values produced by the server's mask_key(): "xxxx...xxxx" or "****" */
 function isMaskedKey(key: string): boolean {
   return key === '****' || /^.{4}\.\.\..{4}$/.test(key)
 }
@@ -370,7 +367,7 @@ function ModelConfigForm({
             </div>
             {config.api_key && isMaskedKey(config.api_key) && (
               <p className="mt-1 text-[11px] text-overlay-0">
-                Key saved — type a new value to replace it
+                Key saved. Type a new value to replace it.
               </p>
             )}
           </div>
@@ -511,7 +508,7 @@ export function AgentSettings() {
     if (!client) {
       const conn = connections.find((c) => c.id === activeConnectionId)
       if (!conn) return null
-      client = createClient({ host: conn.host, port: conn.port, apiKey: conn.apiKey, useSsl: conn.ssl })
+      client = createClientFromConnection(conn)
       setClient(activeConnectionId, client)
     }
     return client

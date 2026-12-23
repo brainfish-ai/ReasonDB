@@ -12,7 +12,7 @@ import { Textarea } from '@/components/ui/Textarea'
 import { Label } from '@/components/ui/Label'
 import { useTableStore } from '@/stores/tableStore'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { createClient } from '@/lib/api'
+import { createClientFromConnection } from '@/lib/api'
 
 interface CreateTableDialogProps {
   open: boolean
@@ -43,12 +43,7 @@ export function CreateTableDialog({ open, onOpenChange }: CreateTableDialogProps
     setError(null)
 
     try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
 
       const response = await client.createTable(tableName.trim(), {
         description: description.trim() || undefined,

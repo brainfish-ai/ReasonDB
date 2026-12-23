@@ -3,7 +3,7 @@ import { X, Copy, CheckCircle, BracketsCurly, TreeStructure, CircleNotch, Warnin
 import { cn } from '@/lib/utils'
 import { JsonViewer } from '@/components/shared/JsonViewer'
 import { NodeSplitViewer } from '@/components/shared/NodeSplitViewer'
-import { createClient, type TreeNode } from '@/lib/api'
+import { createClientFromConnection, type TreeNode } from '@/lib/api'
 import type { Document } from '@/stores/tableStore'
 import type { Connection } from '@/stores/connectionStore'
 
@@ -48,12 +48,7 @@ export function RecordSidebar({ document, connection, onClose }: RecordSidebarPr
     setTreeLoading(true)
     setTreeError(null)
     try {
-      const client = createClient({
-        host: connection.host,
-        port: connection.port,
-        apiKey: connection.apiKey,
-        useSsl: connection.ssl,
-      })
+      const client = createClientFromConnection(connection)
       const tree = await client.getDocumentTree(docId)
       setTreeData(tree)
       fetchedDocIdRef.current = document.id

@@ -21,7 +21,7 @@ import {
   DialogFooter,
 } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/Button'
-import { createClient } from '@/lib/api'
+import { createClientFromConnection } from '@/lib/api'
 
 import { useDocuments, useColumnDetection, useDocumentFilter } from './hooks'
 
@@ -116,12 +116,7 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
     async (column: string): Promise<string[]> => {
       if (!activeConnection || !tableId) return []
       try {
-        const client = createClient({
-          host: activeConnection.host,
-          port: activeConnection.port,
-          apiKey: activeConnection.apiKey,
-          useSsl: activeConnection.ssl,
-        })
+        const client = createClientFromConnection(activeConnection)
         const response = await client.getColumnValues(tableId, column)
         return response.values.map((v) => v.value)
       } catch {
@@ -155,12 +150,7 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
     if (!deleteTarget || !activeConnection) return
     setIsDeleting(true)
     try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
       await client.deleteDocument(deleteTarget.id)
       setDeleteTarget(null)
       fetchDocuments(true)

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useMemo } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -14,6 +14,13 @@ import { Switch } from '@/components/ui/Switch'
 import { useConnectionStore, type Connection } from '@/stores/connectionStore'
 import { CircleNotch, FloppyDisk, Lightning, CheckCircle, WarningCircle } from '@phosphor-icons/react'
 import { createClient } from '@/lib/api'
+import { hasRememberedApiKey } from '@/lib/keychain'
+import {
+  formatServerUrl,
+  isMixedContentRisk,
+  isTauriRuntime,
+  parseServerUrl,
+} from '@/lib/runtime'
 
 interface ConnectionFormProps {
   open: boolean
@@ -23,50 +30,47 @@ interface ConnectionFormProps {
 
 interface FormData {
   name: string
-  host: string
-  port: string
+  serverUrl: string
   apiKey: string
-  ssl: boolean
+  rememberApiKey: boolean
   color: string
   group: string
 }
 
 interface FormErrors {
   name?: string
-  host?: string
-  port?: string
+  serverUrl?: string
 }
-
 
 export function ConnectionForm({ open, onOpenChange, editConnection }: ConnectionFormProps) {
   const { addConnection, updateConnection } = useConnectionStore()
+  const isBrowser = !isTauriRuntime()
 
   const [formData, setFormData] = useState<FormData>({
     name: '',
-    host: 'localhost',
-    port: '4444',
+    serverUrl: 'http://localhost:4444',
     apiKey: '',
-    ssl: false,
-    color: '#60a5fa',
+    rememberApiKey: false,
+    color: '#10b981',
     group: '',
   })
-  
+
   const [errors, setErrors] = useState<FormErrors>({})
   const [isTesting, setIsTesting] = useState(false)
   const [testResult, setTestResult] = useState<'success' | 'error' | null>(null)
   const [testMessage, setTestMessage] = useState<string>('')
   const [serverVersion, setServerVersion] = useState<string>('')
 
-  // Reset form when dialog opens or editConnection changes
   useEffect(() => {
     if (open) {
       setFormData({
         name: editConnection?.name ?? '',
-        host: editConnection?.host ?? 'localhost',
-        port: editConnection?.port?.toString() ?? '4444',
+        serverUrl: editConnection ? formatServerUrl(editConnection) : 'http://localhost:4444',
         apiKey: editConnection?.apiKey ?? '',
-        ssl: editConnection?.ssl ?? false,
-        color: editConnection?.color ?? '#60a5fa',
+        rememberApiKey: editConnection
+          ? Boolean(editConnection.rememberApiKey || hasRememberedApiKey(editConnection.id))
+          : false,
+        color: editConnection?.color ?? '#10b981',
         group: editConnection?.group ?? '',
       })
       setErrors({})
@@ -76,32 +80,49 @@ export function ConnectionForm({ open, onOpenChange, editConnection }: Connectio
     }
   }, [open, editConnection])
 
-  const validateForm = useCallback((): boolean => {
+  const parsedPreview = useMemo(() => {
+    try {
+      return parseServerUrl(formData.serverUrl)
+    } catch {
+      return null
+    }
+  }, [formData.serverUrl])
+
+  const mixedContentWarning = useMemo(() => {
+    if (!parsedPreview) return false
+    return isMixedContentRisk(parsedPreview.ssl, parsedPreview.host)
+  }, [parsedPreview])
+
+  const validateForm = useCallback(() => {
     const newErrors: FormErrors = {}
 
     if (!formData.name.trim()) {
       newErrors.name = 'Connection name is required'
     }
 
-    if (!formData.host.trim()) {
-      newErrors.host = 'Host is required'
-    } else if (!/^[a-zA-Z0-9.-]+$/.test(formData.host)) {
-      newErrors.host = 'Invalid host format'
-    }
-
-    const portNum = parseInt(formData.port, 10)
-    if (!formData.port.trim()) {
-      newErrors.port = 'Port is required'
-    } else if (isNaN(portNum) || portNum < 1 || portNum > 65535) {
-      newErrors.port = 'Port must be between 1 and 65535'
+    let parsed = null
+    try {
+      parsed = parseServerUrl(formData.serverUrl)
+    } catch (err) {
+      newErrors.serverUrl = err instanceof Error ? err.message : 'Invalid server URL'
     }
 
     setErrors(newErrors)
-    return Object.keys(newErrors).length === 0
+    return Object.keys(newErrors).length === 0 ? parsed : null
   }, [formData])
 
   const handleTestConnection = async () => {
-    if (!validateForm()) return
+    let parsed
+    try {
+      parsed = parseServerUrl(formData.serverUrl)
+      setErrors((prev) => ({ ...prev, serverUrl: undefined }))
+    } catch (err) {
+      setErrors((prev) => ({
+        ...prev,
+        serverUrl: err instanceof Error ? err.message : 'Invalid server URL',
+      }))
+      return
+    }
 
     setIsTesting(true)
     setTestResult(null)
@@ -110,17 +131,27 @@ export function ConnectionForm({ open, onOpenChange, editConnection }: Connectio
 
     try {
       const client = createClient({
-        host: formData.host,
-        port: parseInt(formData.port, 10),
-        apiKey: formData.apiKey || undefined,
-        useSsl: formData.ssl,
+        host: parsed.host,
+        port: parsed.port,
+        basePath: parsed.basePath,
+        apiKey: formData.apiKey.trim() || undefined,
+        useSsl: parsed.ssl,
       })
 
       const result = await client.testConnection()
-      
+
       if (result.success) {
+        if (formData.apiKey.trim()) {
+          try {
+            await client.listTables(true)
+          } catch (err) {
+            setTestResult('error')
+            setTestMessage(err instanceof Error ? err.message : 'API key rejected by server')
+            return
+          }
+        }
         setTestResult('success')
-        setTestMessage('Connection successful!')
+        setTestMessage(formData.apiKey.trim() ? 'Connection and API key verified' : 'Connection succeeded')
         if (result.version) {
           setServerVersion(result.version)
         }
@@ -137,16 +168,20 @@ export function ConnectionForm({ open, onOpenChange, editConnection }: Connectio
   }
 
   const handleSave = () => {
-    if (!validateForm()) return
+    const parsed = validateForm()
+    if (!parsed) return
 
+    const trimmedKey = formData.apiKey.trim()
     const connectionData = {
       name: formData.name.trim(),
-      host: formData.host.trim(),
-      port: parseInt(formData.port, 10),
-      apiKey: formData.apiKey || undefined,
-      ssl: formData.ssl,
+      host: parsed.host,
+      port: parsed.port,
+      basePath: parsed.basePath,
+      apiKey: trimmedKey || undefined,
+      rememberApiKey: trimmedKey ? formData.rememberApiKey : false,
+      ssl: parsed.ssl,
       color: formData.color,
-      group: formData.group || undefined,
+      group: formData.group.trim() || undefined,
     }
 
     if (editConnection) {
@@ -160,7 +195,6 @@ export function ConnectionForm({ open, onOpenChange, editConnection }: Connectio
 
   const updateField = <K extends keyof FormData>(field: K, value: FormData[K]) => {
     setFormData((prev) => ({ ...prev, [field]: value }))
-    // Clear error when user starts typing
     if (errors[field as keyof FormErrors]) {
       setErrors((prev) => ({ ...prev, [field]: undefined }))
     }
@@ -175,12 +209,11 @@ export function ConnectionForm({ open, onOpenChange, editConnection }: Connectio
             {editConnection ? 'Edit Connection' : 'New Connection'}
           </DialogTitle>
           <DialogDescription>
-            Configure your ReasonDB server connection details.
+            Connection details stay local to this browser. No data passes through a proxy.
           </DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-4 py-4">
-          {/* Connection Name */}
           <div className="grid gap-2">
             <Label htmlFor="name">Connection Name</Label>
             <Input
@@ -192,32 +225,31 @@ export function ConnectionForm({ open, onOpenChange, editConnection }: Connectio
             />
           </div>
 
-          {/* Host and Port */}
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2 grid gap-2">
-              <Label htmlFor="host">Host</Label>
-              <Input
-                id="host"
-                placeholder="localhost"
-                value={formData.host}
-                onChange={(e) => updateField('host', e.target.value)}
-                error={errors.host}
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="port">Port</Label>
-              <Input
-                id="port"
-                type="number"
-                placeholder="4444"
-                value={formData.port}
-                onChange={(e) => updateField('port', e.target.value)}
-                error={errors.port}
-              />
-            </div>
+          <div className="grid gap-2">
+            <Label htmlFor="serverUrl">Server URL</Label>
+            <Input
+              id="serverUrl"
+              placeholder="https://db.example.com or http://localhost:4444"
+              value={formData.serverUrl}
+              onChange={(e) => updateField('serverUrl', e.target.value)}
+              className="font-mono"
+              error={errors.serverUrl}
+            />
+            <p className="text-xs text-overlay-0">
+              Include scheme and optional port or path prefix.
+            </p>
           </div>
 
-          {/* API Key */}
+          <div className="grid gap-2">
+            <Label htmlFor="group">Group (Optional)</Label>
+            <Input
+              id="group"
+              placeholder="Production, Staging, Local"
+              value={formData.group}
+              onChange={(e) => updateField('group', e.target.value)}
+            />
+          </div>
+
           <div className="grid gap-2">
             <Label htmlFor="apiKey">API Key (Optional)</Label>
             <Input
@@ -226,30 +258,42 @@ export function ConnectionForm({ open, onOpenChange, editConnection }: Connectio
               placeholder="Enter API key for authentication"
               value={formData.apiKey}
               onChange={(e) => updateField('apiKey', e.target.value)}
+              className="font-mono"
+              autoComplete="off"
             />
           </div>
 
-          {/* SSL Toggle */}
-          <div className="flex items-center justify-between">
-            <div className="space-y-0.5">
-              <Label>Use SSL/TLS</Label>
-              <p className="text-xs text-overlay-0">
-                Enable secure connection (recommended for production)
+          {isBrowser && (
+            <div className="flex items-center justify-between gap-4 rounded-md border border-border bg-surface-0/50 px-3 py-2.5">
+              <div className="space-y-0.5">
+                <Label htmlFor="rememberApiKey">Remember key in this browser</Label>
+                <p className="text-xs text-overlay-0">
+                  Off by default: saved for this tab session only.
+                </p>
+              </div>
+              <Switch
+                id="rememberApiKey"
+                checked={formData.rememberApiKey}
+                onCheckedChange={(checked) => updateField('rememberApiKey', checked)}
+              />
+            </div>
+          )}
+
+          {mixedContentWarning && (
+            <div className="p-3 rounded-md text-xs flex items-start gap-2 bg-decision/10 text-subtext-1 border border-decision/30">
+              <WarningCircle size={16} weight="fill" className="text-decision shrink-0 mt-0.5" />
+              <p>
+                HTTPS pages cannot send plain HTTP requests to non-localhost hosts. Use HTTPS for remote clusters.
               </p>
             </div>
-            <Switch
-              checked={formData.ssl}
-              onCheckedChange={(checked) => updateField('ssl', checked)}
-            />
-          </div>
+          )}
 
-          {/* Test Result */}
           {testResult && (
             <div
               className={`p-3 rounded-md text-sm flex items-start gap-2 ${
                 testResult === 'success'
-                  ? 'bg-green/10 text-green border border-green/20'
-                  : 'bg-red/10 text-red border border-red/20'
+                  ? 'bg-query/10 text-query border border-query/30'
+                  : 'bg-red/10 text-red border border-red/30'
               }`}
             >
               {testResult === 'success' ? (
@@ -258,7 +302,7 @@ export function ConnectionForm({ open, onOpenChange, editConnection }: Connectio
                 <WarningCircle size={18} weight="fill" className="shrink-0 mt-0.5" />
               )}
               <div>
-                <p className="font-medium">{testMessage}</p>
+                <p className="font-medium break-words">{testMessage}</p>
                 {serverVersion && (
                   <p className="text-xs opacity-80 mt-0.5">Server version: {serverVersion}</p>
                 )}

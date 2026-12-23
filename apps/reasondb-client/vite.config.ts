@@ -34,8 +34,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          monaco: ['monaco-editor', '@monaco-editor/react'],
-          visualization: ['d3', 'elkjs', 'reactflow'],
+          monaco: ['@monaco-editor/react'],
           parser: ['node-sql-parser'],
         },
       },
