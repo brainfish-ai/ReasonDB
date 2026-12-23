@@ -24,17 +24,6 @@ export function formatBytes(bytes: number, decimals = 2): string {
 }
 
 /**
- * Format duration in milliseconds to human readable string
- */
-export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
-  const minutes = Math.floor(ms / 60000)
-  const seconds = Math.round((ms % 60000) / 1000)
-  return `${minutes}m ${seconds}s`
-}
-
-/**
  * Generate a unique ID
  */
 export function generateId(): string {

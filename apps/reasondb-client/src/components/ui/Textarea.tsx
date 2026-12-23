@@ -15,12 +15,11 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
         <textarea
           id={id}
           className={cn(
-            'flex min-h-[80px] w-full rounded-md border border-border bg-surface-0 px-3 py-2 text-sm text-text',
+            'flex min-h-[80px] w-full rounded-md border border-input bg-base px-3 py-2 text-sm text-text',
             'placeholder:text-overlay-0',
-            'focus:outline-none focus:ring-1 focus:ring-inset focus:ring-primary focus:border-primary',
             'disabled:cursor-not-allowed disabled:opacity-50',
-            'resize-y transition-colors',
-            error && 'border-red focus:ring-red',
+            'resize-y',
+            error && 'border-red',
             className
           )}
           ref={ref}
@@ -29,7 +28,7 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           {...props}
         />
         {error && (
-          <p id={errorId} className="mt-1 text-xs text-red" role="alert">
+          <p id={errorId} className="text-xs text-red" role="alert">
             {error}
           </p>
         )}

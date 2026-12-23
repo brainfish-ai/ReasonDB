@@ -1,3 +1,5 @@
+@import "@fontsource-variable/inter/wght.css";
+@import "@fontsource-variable/jetbrains-mono/wght.css";
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
@@ -48,26 +50,35 @@
   --color-foreground: var(--color-text);
   --color-card: var(--color-surface-0);
   --color-card-foreground: var(--color-text);
-  --color-popover: var(--color-surface-0);
+  --color-popover: #131b26;
   --color-popover-foreground: var(--color-text);
   --color-border: var(--color-surface-1);
-  --color-input: var(--color-surface-1);
+  --color-input: #334155;
   --color-ring: #10b981;
+
+  /* Solid fills. White text on each is at least 4.5:1 in both themes. */
+  --color-action: #047857;
+  --color-action-hover: #065f46;
+  --color-danger: #b91c1c;
+  --color-danger-hover: #991b1b;
+
+  /* Selected rows and nav items */
+  --color-selected: #14262a;
   --color-destructive: var(--color-red);
   --color-success: var(--color-green);
   --color-warning: var(--color-yellow);
   --color-info: var(--color-blue);
 
   /* Font family */
-  --font-sans: 'Inter', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+  --font-sans: 'Inter Variable', 'Inter', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
 
   /* Border radius */
   --radius-sm: 0.25rem;
-  --radius: 0.5rem;
-  --radius-md: 0.625rem;
-  --radius-lg: 0.75rem;
-  --radius-xl: 1rem;
+  --radius: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.625rem;
 
   /* Shadows */
   --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.2);
@@ -78,10 +89,10 @@
 
 /* Light theme: crisp slate scale with accessible emerald/blue/amber accents */
 [data-theme="light"] {
-  --color-base: #f8fafc;
-  --color-mantle: #f1f5f9;
-  --color-crust: #e2e8f0;
-  --color-surface-0: #ffffff;
+  --color-base: #ffffff;
+  --color-mantle: #f7f9fb;
+  --color-crust: #eef2f6;
+  --color-surface-0: #f1f5f9;
   --color-surface-1: #e2e8f0;
   --color-surface-2: #cbd5e1;
   --color-overlay-0: #526071;
@@ -91,26 +102,29 @@
   --color-subtext-0: #334155;
   --color-subtext-1: #1e293b;
   --color-ingest: #2563eb;
-  --color-query: #059669;
-  --color-decision: #d97706;
-  --color-mauve: #059669;
+  --color-query: #047857;
+  --color-decision: #b45309;
+  --color-mauve: #047857;
   --color-blue: #2563eb;
   --color-sapphire: #2563eb;
-  --color-red: #dc2626;
-  --color-green: #059669;
-  --color-yellow: #d97706;
-  --color-sky: #0284c7;
-  --color-pink: #d97706;
-  --color-peach: #d97706;
-  --color-teal: #0d9488;
+  --color-red: #b91c1c;
+  --color-green: #047857;
+  --color-yellow: #b45309;
+  --color-sky: #0369a1;
+  --color-pink: #b45309;
+  --color-peach: #b45309;
+  --color-teal: #0f766e;
   --color-lavender: #2563eb;
   --color-rosewater: #9f1239;
   --color-flamingo: #be123c;
   --color-maroon: #b91c1c;
-  --color-primary: #059669;
+  --color-primary: #047857;
   --color-secondary: #2563eb;
-  --color-accent: #d97706;
+  --color-accent: #b45309;
+  --color-popover: #ffffff;
+  --color-input: #c3cdd9;
   --color-ring: #059669;
+  --color-selected: #e6f3ee;
   --shadow-sm: 0 1px 2px 0 rgb(15 23 42 / 0.06);
   --shadow: 0 1px 3px 0 rgb(15 23 42 / 0.1), 0 1px 2px -1px rgb(15 23 42 / 0.06);
   --shadow-md: 0 4px 6px -1px rgb(15 23 42 / 0.1), 0 2px 4px -2px rgb(15 23 42 / 0.06);
@@ -120,6 +134,11 @@
 /* Base styles */
 html {
   height: 100%;
+  color-scheme: dark;
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
 }
 
 body {
@@ -137,6 +156,15 @@ body {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+}
+
+/* JetBrains Mono ligatures turn "://" and "!=" into glyphs that misread in URLs and filters. */
+.font-mono,
+code,
+kbd,
+pre {
+  font-variant-ligatures: none;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Skip navigation link */
@@ -170,8 +198,9 @@ body {
   height: 8px;
 }
 
-::-webkit-scrollbar-track {
-  background: var(--color-mantle);
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
@@ -183,20 +212,32 @@ body {
   background: var(--color-overlay-0);
 }
 
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 /* Selection */
 ::selection {
-  background: var(--color-primary);
-  color: var(--color-crust);
+  background: var(--color-action);
+  color: #ffffff;
 }
 
 /* Focus visible ring */
 :focus-visible {
   outline: 2px solid var(--color-ring);
-  outline-offset: 2px;
+  outline-offset: 1px;
+}
+
+/* Controls flush against a panel edge draw the ring inside so it is not clipped */
+.focus-inset:focus-visible {
+  outline-offset: -2px;
 }
 
 /* Inputs get an inset ring instead of an outline */
-input:focus-visible,
+input:not([type="checkbox"]):focus-visible,
 textarea:focus-visible,
 select:focus-visible {
   outline: none;
@@ -217,11 +258,57 @@ select:focus-visible {
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: translateY(2px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* Monaco editor: active statement highlight */
 .active-statement-highlight {
   background-color: rgba(16, 185, 129, 0.08);
+}
+
+/* Rendered document text. Typography defaults do not follow the app theme. */
+.markdown {
+  --tw-prose-body: var(--color-subtext-0);
+  --tw-prose-headings: var(--color-text);
+  --tw-prose-lead: var(--color-subtext-0);
+  --tw-prose-links: var(--color-text);
+  --tw-prose-bold: var(--color-text);
+  --tw-prose-counters: var(--color-overlay-0);
+  --tw-prose-bullets: var(--color-overlay-0);
+  --tw-prose-hr: var(--color-border);
+  --tw-prose-quotes: var(--color-subtext-0);
+  --tw-prose-quote-borders: var(--color-border);
+  --tw-prose-captions: var(--color-overlay-0);
+  --tw-prose-code: var(--color-text);
+  --tw-prose-pre-code: var(--color-text);
+  --tw-prose-pre-bg: var(--color-surface-0);
+  --tw-prose-th-borders: var(--color-border);
+  --tw-prose-td-borders: var(--color-border);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.markdown :is(h1, h2, h3, h4) {
+  margin: 1rem 0 0.25rem;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.markdown :is(p, ul, ol, pre) {
+  margin: 0.5rem 0;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown :where(code)::before,
+.markdown :where(code)::after {
+  content: none;
 }
