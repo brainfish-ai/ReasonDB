@@ -696,14 +696,17 @@ function isEmptyResponse(data: unknown): boolean {
 const cleanStatement = (query: string) => query.trim().replace(/[;\s]+$/, '')
 
 class ReasonDBClient {
+  private static nextKeyScopeId = 1
   private baseUrl: string
   private apiKey?: string
+  private keyScopeId: string
   private config: ApiConfig
 
   constructor(config: ApiConfig) {
     this.config = config
     this.baseUrl = buildServerBaseUrl(config)
     this.apiKey = config.apiKey
+    this.keyScopeId = `k${ReasonDBClient.nextKeyScopeId++}`
   }
 
   /**
@@ -718,8 +721,9 @@ class ReasonDBClient {
     skipCache: boolean = false,
   ): Promise<T> {
     const method = options.method || 'GET'
-    
-    const keyScope = this.apiKey ?? ''
+
+    // Use an opaque monotonic scope id so raw API keys are never stored in cache keys.
+    const keyScope = this.keyScopeId
     if (method === 'GET' && !skipCache) {
       const cached = requestCache.get<T>(this.baseUrl, endpoint, options, keyScope)
       if (cached !== null) {
@@ -774,6 +778,7 @@ class ReasonDBClient {
   updateApiKey(apiKey: string): void {
     if (this.apiKey !== apiKey) {
       this.apiKey = apiKey
+      this.keyScopeId = `k${ReasonDBClient.nextKeyScopeId++}`
       requestCache.clear()
     }
   }
@@ -807,26 +812,6 @@ class ReasonDBClient {
    */
   async testConnection(): Promise<{ success: boolean; version?: string; error?: string }> {
     const url = `${this.baseUrl}/health`
-
-    if (isTauriRuntime()) {
-      try {
-        const { Command } = await import('@tauri-apps/plugin-shell')
-        const args = ['-s', '-m', '5', url]
-        if (this.apiKey) {
-          args.push('-H', `X-API-Key: ${this.apiKey}`)
-        }
-        const output = await Command.create('curl', args).execute()
-
-        if (output.code !== 0) {
-          return { success: false, error: output.stderr.trim() || 'curl failed' }
-        }
-
-        return this.parseHealthBody(output.stdout.trim())
-      } catch {
-        // Fallback to fetch if shell plugin fails
-      }
-    }
-
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 5000)
     try {

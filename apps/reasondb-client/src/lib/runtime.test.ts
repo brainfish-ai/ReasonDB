@@ -95,6 +95,14 @@ describe('runtime helpers', () => {
     })
   })
 
+  describe('openExternalUrl', () => {
+    it('rejects non-http/https schemes', async () => {
+      const { openExternalUrl } = await import('./runtime')
+      await expect(openExternalUrl('javascript:alert(1)')).rejects.toThrow(/disallowed scheme/i)
+      await expect(openExternalUrl('file:///etc/passwd')).rejects.toThrow(/disallowed scheme/i)
+    })
+  })
+
   describe('parseServerUrl', () => {
     it('parses full http and https URLs with optional basePath', () => {
       expect(parseServerUrl('http://localhost:4444')).toEqual({
@@ -119,6 +127,7 @@ describe('runtime helpers', () => {
       expect(parseServerUrl('db.example.com').ssl).toBe(true)
       expect(parseServerUrl('db.example.com').port).toBe(443)
       expect(parseServerUrl('db.example.com:443').ssl).toBe(true)
+      expect(parseServerUrl('db.example.com:8443').ssl).toBe(true)
       expect(parseServerUrl('localhost.evil.com').ssl).toBe(true)
     })
 

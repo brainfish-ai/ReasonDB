@@ -28,19 +28,31 @@ export function isTauriRuntime(): boolean {
 
 /**
  * Open an external link via Tauri shell on desktop or a safe new tab in browsers.
+ * Only permits http: and https: URLs.
  */
 export async function openExternalUrl(url: string): Promise<void> {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new Error('Invalid external URL')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Blocked external URL with disallowed scheme: ${parsed.protocol}`)
+  }
+  const safeUrl = parsed.toString()
+
   if (isTauriRuntime()) {
     try {
       const { open } = await import('@tauri-apps/plugin-shell')
-      await open(url)
+      await open(safeUrl)
       return
     } catch {
       // Fall through to window.open if shell plugin is unavailable.
     }
   }
   if (typeof window !== 'undefined') {
-    window.open(url, '_blank', 'noopener,noreferrer')
+    window.open(safeUrl, '_blank', 'noopener,noreferrer')
   }
 }
 
@@ -140,15 +152,12 @@ export function parseServerUrl(rawInput: string): ParsedServerUrl {
   let withScheme = input
   const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(input)
   if (!hasScheme) {
-    // Infer http for localhost and non-443 explicit host:port entries, https otherwise.
+    // Infer http only for loopback hosts; default all remote hosts to https.
     const hostToken = input.split(/[/?#]/, 1)[0]
     const hostOnly = hostToken.startsWith('[')
       ? hostToken.replace(/\]:\d+$/, ']').replace(/^\[|\]$/g, '')
       : hostToken.split(':', 1)[0]
-    const portMatch = hostToken.match(/:(\d+)$/)
-    const explicitPort = portMatch ? Number(portMatch[1]) : null
-    const looksLocal = isLoopbackHost(hostOnly)
-    const useHttp = looksLocal || (explicitPort !== null && explicitPort !== 443)
+    const useHttp = isLoopbackHost(hostOnly)
     withScheme = useHttp ? `http://${input}` : `https://${input}`
   }
 

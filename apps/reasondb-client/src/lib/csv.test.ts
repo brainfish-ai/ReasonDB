@@ -17,4 +17,22 @@ describe('csv', () => {
   it('keeps one row per line when copying as TSV', () => {
     expect(toTsv(['id', 'note'], [{ id: 1, note: 'one\ttwo\nthree' }])).toBe('id\tnote\n1\tone two three')
   })
+
+  it('neutralizes formula injection prefixes in CSV cells', () => {
+    const rows = [
+      {
+        eq: "=CMD|' /C calc'!A0",
+        plus: '+1+1',
+        minus: '-1+1',
+        at: '@SUM(1+1)',
+        tab: '\t=1',
+        cr: '\r=1',
+        safe: 'hello',
+      },
+    ]
+    const csv = toCsv(['eq', 'plus', 'minus', 'at', 'tab', 'cr', 'safe'], rows)
+    expect(csv).toBe(
+      `eq,plus,minus,at,tab,cr,safe\n'=CMD|' /C calc'!A0,'+1+1,'-1+1,'@SUM(1+1),'	=1,"'\r=1",hello`,
+    )
+  })
 })
