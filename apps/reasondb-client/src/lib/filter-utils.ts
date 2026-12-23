@@ -1,4 +1,4 @@
-import type { SearchFilter, FilterGroup, FilterOperator } from './filter-types'
+import { operatorNeedsTwoValues, operatorNeedsValue, type FilterGroup, type FilterOperator, type SearchFilter } from './filter-types'
 
 // Get nested value from object using dot notation path
 export function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
@@ -66,7 +66,7 @@ export function evaluateFilter(value: unknown, filter: SearchFilter): boolean {
       return strValue.includes(strFilterValue)
       
     case 'not_contains':
-      return !strValue.includes(strFilterValue)
+      return !evaluateFilter(value, { ...filter, operator: 'contains' })
       
     case 'starts_with':
       return strValue.startsWith(strFilterValue)
@@ -123,7 +123,7 @@ export function evaluateFilter(value: unknown, filter: SearchFilter): boolean {
       
     case 'has_key':
       if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-        return strFilterValue in (value as Record<string, unknown>)
+        return Object.keys(value).some((key) => key.toLowerCase() === strFilterValue)
       }
       return false
       
@@ -156,16 +156,30 @@ export function evaluateFilterGroup(
   }
 }
 
+function isComplete(filter: SearchFilter): boolean {
+  if (!operatorNeedsValue(filter.operator)) return true
+  const values = operatorNeedsTwoValues(filter.operator) ? [filter.value, filter.valueEnd] : [filter.value]
+  return values.every((value) => value !== '' && value !== null && value !== undefined)
+}
+
+/** Drops rows still being filled in, and the groups left empty, so they neither hide nor match anything. */
+export function completeFilters(group: FilterGroup): FilterGroup | null {
+  const filters = group.filters.flatMap((entry): (SearchFilter | FilterGroup)[] => {
+    if (!('logic' in entry)) return isComplete(entry) ? [entry] : []
+    const nested = completeFilters(entry)
+    return nested ? [nested] : []
+  })
+  return filters.length > 0 ? { ...group, filters } : null
+}
+
 // Filter documents using a filter group
 export function filterDocuments<T extends Record<string, unknown>>(
   documents: T[],
   filterGroup: FilterGroup | null
 ): T[] {
-  if (!filterGroup || filterGroup.filters.length === 0) {
-    return documents
-  }
-  
-  return documents.filter((doc) => evaluateFilterGroup(doc, filterGroup))
+  const complete = filterGroup && completeFilters(filterGroup)
+  if (!complete) return documents
+  return documents.filter((doc) => evaluateFilterGroup(doc, complete))
 }
 
 // Create a simple text search filter (searches all text fields)
@@ -189,94 +203,58 @@ export function createTextSearchFilter(
   }
 }
 
-// Parse simple query syntax: "column = value" or "column contains value"
+const QUERY_OPERATORS: [source: string, operator: FilterOperator][] = [
+  ['\\s+is\\s+not\\s+null', 'is_not_null'],
+  ['\\s+is\\s+null', 'is_null'],
+  ['\\s+not\\s+contains\\s+', 'not_contains'],
+  ['\\s+contains\\s+', 'contains'],
+  ['\\s+like\\s+', 'contains'],
+  ['\\s+starts\\s+with\\s+', 'starts_with'],
+  ['\\s+ends\\s+with\\s+', 'ends_with'],
+  ['\\s*(?:!=|<>)\\s*', 'not_equals'],
+  ['\\s*>=\\s*', 'greater_equal'],
+  ['\\s*<=\\s*', 'less_equal'],
+  ['\\s*=\\s*', 'equals'],
+  ['\\s*>\\s*', 'greater_than'],
+  ['\\s*<\\s*', 'less_than'],
+]
+
+function parseQueryValue(raw: string, operator: FilterOperator): string | number | boolean {
+  const quoted = raw.match(/^(["'])(.*)\1$/)
+  const text = quoted ? quoted[2] : raw
+  if (quoted) return text
+  if (/^-?\d+(\.\d+)?$/.test(text)) return parseFloat(text)
+  if (/^(true|false)$/i.test(text)) return text.toLowerCase() === 'true'
+  return operator === 'contains' ? text.replace(/^%|%$/g, '') : text
+}
+
+/** Parses one `field operator value` filter. Anything else searches every column. */
 export function parseSimpleQuery(query: string, availableColumns: string[]): FilterGroup | null {
-  const trimmed = query.trim()
-  if (!trimmed) return null
-  
-  // Try to match patterns like: column = "value", column contains value, etc.
-  const patterns = [
-    // column = "value" or column = value
-    /^(\w+(?:\.\w+)?)\s*=\s*["']?([^"']+)["']?$/i,
-    // column != "value"
-    /^(\w+(?:\.\w+)?)\s*!=\s*["']?([^"']+)["']?$/i,
-    // column contains "value"
-    /^(\w+(?:\.\w+)?)\s+contains\s+["']?([^"']+)["']?$/i,
-    // column like "%value%"
-    /^(\w+(?:\.\w+)?)\s+like\s+["']?%?([^"'%]+)%?["']?$/i,
-    // column > value
-    /^(\w+(?:\.\w+)?)\s*>\s*["']?([^"']+)["']?$/i,
-    // column >= value
-    /^(\w+(?:\.\w+)?)\s*>=\s*["']?([^"']+)["']?$/i,
-    // column < value
-    /^(\w+(?:\.\w+)?)\s*<\s*["']?([^"']+)["']?$/i,
-    // column <= value
-    /^(\w+(?:\.\w+)?)\s*<=\s*["']?([^"']+)["']?$/i,
-    // column is null
-    /^(\w+(?:\.\w+)?)\s+is\s+null$/i,
-    // column is not null
-    /^(\w+(?:\.\w+)?)\s+is\s+not\s+null$/i,
-  ]
-  
-  const operatorMap: Record<number, FilterOperator> = {
-    0: 'equals',
-    1: 'not_equals',
-    2: 'contains',
-    3: 'contains',
-    4: 'greater_than',
-    5: 'greater_equal',
-    6: 'less_than',
-    7: 'less_equal',
-    8: 'is_null',
-    9: 'is_not_null',
-  }
-  
-  for (let i = 0; i < patterns.length; i++) {
-    const match = trimmed.match(patterns[i])
-    if (match) {
-      const column = match[1]
-      const rawValue = match[2] || null
-      
-      // Parse value - convert to number if it's numeric, handle booleans
-      let parsedValue: string | number | boolean | null = rawValue
-      if (rawValue !== null) {
-        const trimmedValue = rawValue.trim()
-        // Check if it's a number (integer or float)
-        if (/^-?\d+(\.\d+)?$/.test(trimmedValue)) {
-          parsedValue = parseFloat(trimmedValue)
-        }
-        // Check for boolean values
-        else if (trimmedValue.toLowerCase() === 'true') {
-          parsedValue = true
-        } else if (trimmedValue.toLowerCase() === 'false') {
-          parsedValue = false
-        } else {
-          parsedValue = trimmedValue
-        }
-      }
-      
-      // Find the full column path
-      const fullColumn = availableColumns.find(
-        (c) => c === column || c.endsWith(`.${column}`)
-      ) || `data.${column}`
-      
-      return {
-        id: crypto.randomUUID(),
-        logic: 'AND',
-        filters: [
-          {
-            id: crypto.randomUUID(),
-            column: fullColumn,
-            operator: operatorMap[i],
-            value: parsedValue,
-          },
-        ],
-      }
+  const text = query.trim()
+  if (!text) return null
+
+  for (const [source, operator] of QUERY_OPERATORS) {
+    const takesValue = operator !== 'is_null' && operator !== 'is_not_null'
+    const match = text.match(new RegExp(`^([\\w.]+)${source}${takesValue ? '(.+)' : ''}$`, 'i'))
+    if (!match) continue
+
+    const column =
+      availableColumns.find((c) => c === match[1] || c.endsWith(`.${match[1]}`)) ?? `data.${match[1]}`
+    return {
+      id: crypto.randomUUID(),
+      logic: 'AND',
+      filters: [
+        {
+          id: crypto.randomUUID(),
+          column,
+          operator,
+          value: takesValue ? parseQueryValue(match[2], operator) : null,
+        },
+      ],
     }
   }
-  
-  // If no pattern matched, treat as a global text search
-  return createTextSearchFilter(trimmed, availableColumns)
+
+  return createTextSearchFilter(text, availableColumns)
 }
 
 // Serialize filter group to display string
@@ -286,18 +264,18 @@ export function filterGroupToString(group: FilterGroup): string {
       return `(${filterGroupToString(filter as FilterGroup)})`
     }
     const f = filter as SearchFilter
-    const colName = f.column.split('.').pop()
-    if (f.operator === 'is_null') return `${colName} IS NULL`
-    if (f.operator === 'is_not_null') return `${colName} IS NOT NULL`
-    if (f.operator === 'between') return `${colName} BETWEEN ${f.value} AND ${f.valueEnd}`
+    const colName = f.column.replace(/^data\./, '')
+    if (f.operator === 'is_null') return `${colName} is null`
+    if (f.operator === 'is_not_null') return `${colName} is not null`
+    if (f.operator === 'between') return `${colName} between ${f.value} and ${f.valueEnd}`
     
     const opSymbols: Record<string, string> = {
       equals: '=',
       not_equals: '!=',
-      contains: 'CONTAINS',
-      not_contains: 'NOT CONTAINS',
-      starts_with: 'STARTS WITH',
-      ends_with: 'ENDS WITH',
+      contains: 'contains',
+      not_contains: 'not contains',
+      starts_with: 'starts with',
+      ends_with: 'ends with',
       greater_than: '>',
       greater_equal: '>=',
       less_than: '<',
@@ -307,5 +285,5 @@ export function filterGroupToString(group: FilterGroup): string {
     return `${colName} ${opSymbols[f.operator] || f.operator} "${f.value}"`
   })
   
-  return parts.join(` ${group.logic} `)
+  return parts.join(` ${group.logic.toLowerCase()} `)
 }

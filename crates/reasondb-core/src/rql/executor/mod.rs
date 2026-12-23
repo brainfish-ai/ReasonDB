@@ -245,8 +245,8 @@ impl NodeStore {
         text_index: Option<&TextIndex>,
         reasoner: Arc<R>,
     ) -> Result<QueryResult> {
-        // Check if this is a REASON query
-        if let Some(ref reason_clause) = query.reason {
+        // EXPLAIN only builds a plan, so it must not reach the LLM
+        if let Some(reason_clause) = query.reason.as_ref().filter(|_| !query.explain) {
             return reason::execute_reason_query(
                 self,
                 query,
@@ -273,7 +273,7 @@ impl NodeStore {
         reasoner: Arc<R>,
         progress_tx: Option<tokio::sync::mpsc::Sender<ReasonProgress>>,
     ) -> Result<QueryResult> {
-        if let Some(ref reason_clause) = query.reason {
+        if let Some(reason_clause) = query.reason.as_ref().filter(|_| !query.explain) {
             return reason::execute_reason_query_with_progress(
                 self,
                 query,

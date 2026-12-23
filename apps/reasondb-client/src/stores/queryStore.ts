@@ -1,15 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { ReasonProgressEvent } from '@/lib/api'
-
-export interface QueryResult {
-  columns: string[]
-  rows: Record<string, unknown>[]
-  rowCount: number
-  executionTime: number
-  error?: string
-  traceId?: string
-}
+import type { QueryResult, ReasonProgressEvent } from '@/lib/api'
 
 export interface QueryHistoryItem {
   id: string
@@ -18,6 +9,8 @@ export interface QueryHistoryItem {
   executedAt: string
   executionTime: number
   rowCount: number
+  /** Shown instead of the row count when the query did not return rows, such as "3 deleted". */
+  outcome?: string
   error?: string
 }
 
@@ -56,7 +49,8 @@ interface QueryState {
   setExecutionStartedAt: (ts: number | null) => void
   setResults: (results: QueryResult[]) => void
   setActiveResultIndex: (index: number) => void
-  setError: (error: string | null) => void
+  /** `results` are the statements that ran before the one that failed. */
+  setError: (error: string | null, results?: QueryResult[]) => void
   setReasonProgress: (progress: ReasonProgressEvent | null) => void
 
   // History actions
@@ -87,6 +81,14 @@ const initialState = {
   savedQueries: [] as SavedQuery[],
 }
 
+const MAX_ROWS_IN_MEMORY = 5000
+
+function capRows(result: QueryResult): QueryResult {
+  return result.rows.length > MAX_ROWS_IN_MEMORY
+    ? { ...result, rows: result.rows.slice(0, MAX_ROWS_IN_MEMORY) }
+    : result
+}
+
 export const useQueryStore = create<QueryState>()(
   persist(
     (set, get) => ({
@@ -95,17 +97,11 @@ export const useQueryStore = create<QueryState>()(
       setCurrentQuery: (query) => set({ currentQuery: query }),
       setIsExecuting: (isExecuting) => set({ isExecuting, executionStartedAt: isExecuting ? Date.now() : null }),
       setExecutionStartedAt: (ts) => set({ executionStartedAt: ts }),
-      setResults: (results) => {
-        const MAX_ROWS_IN_MEMORY = 5000
-        const capped = results.map((r) =>
-          r.rows.length > MAX_ROWS_IN_MEMORY
-            ? { ...r, rows: r.rows.slice(0, MAX_ROWS_IN_MEMORY) }
-            : r
-        )
-        set({ results: capped, activeResultIndex: 0, error: null, reasonProgress: null })
-      },
+      setResults: (results) =>
+        set({ results: results.map(capRows), activeResultIndex: 0, error: null, reasonProgress: null }),
       setActiveResultIndex: (index) => set({ activeResultIndex: index }),
-      setError: (error) => set({ error, results: [], activeResultIndex: 0, reasonProgress: null }),
+      setError: (error, results = []) =>
+        set({ error, results: results.map(capRows), activeResultIndex: results.length, reasonProgress: null }),
       setReasonProgress: (progress) => set({ reasonProgress: progress }),
 
       addToHistory: (item) =>

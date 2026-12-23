@@ -1,430 +1,270 @@
 import { useState } from 'react'
-import {
-  Plus,
-  Trash,
-  X,
-  FloppyDisk,
-  CaretDown,
-} from '@phosphor-icons/react'
-import { cn } from '@/lib/utils'
+import { CaretDown, X } from '@phosphor-icons/react'
 import { useFilterStore } from '@/stores/filterStore'
 import {
-  type SearchFilter,
-  type FilterGroup,
   type ColumnInfo,
+  type FilterGroup,
   type FilterOperator,
-  operatorLabels,
+  type SearchFilter,
   getOperatorsForType,
-  operatorNeedsValue,
+  operatorLabels,
   operatorNeedsTwoValues,
+  operatorNeedsValue,
 } from '@/lib/filter-types'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { Input } from '@/components/ui/Input'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/Dialog'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/Dialog'
 
-interface FilterBuilderProps {
-  columns: ColumnInfo[]
-  onApply: () => void
+interface PickerProps<T extends string> {
+  label: string
+  value: T
+  options: { value: T; label: string }[]
+  onChange: (value: T) => void
+  className?: string
+}
+
+function Picker<T extends string>({ label, value, options, onChange, className }: PickerProps<T>) {
+  return (
+    <span className={cn('relative shrink-0', className)}>
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(event) => onChange(event.target.value as T)}
+        className="h-7 w-full appearance-none truncate rounded-md border border-input bg-base pl-2 pr-6 text-xs text-text"
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <CaretDown
+        size={12}
+        className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-overlay-0"
+        aria-hidden="true"
+      />
+    </span>
+  )
 }
 
 function FilterRow({
   filter,
   columns,
   onUpdate,
-  onRemove,
 }: {
   filter: SearchFilter
   columns: ColumnInfo[]
   onUpdate: (filter: SearchFilter) => void
-  onRemove: () => void
 }) {
-  const selectedColumn = columns.find((c) => c.path === filter.column || c.name === filter.column)
-  const columnType = selectedColumn?.type || 'text'
-  const availableOperators = getOperatorsForType(columnType)
-  
+  const type = columns.find((column) => column.path === filter.column || column.name === filter.column)?.type ?? 'text'
+  const inputType = type === 'number' || type === 'date' ? type : 'text'
+  const parse = (text: string) => (type === 'number' && text !== '' ? Number(text) : text)
+
+  const handleColumnChange = (path: string) => {
+    const nextType = columns.find((column) => column.path === path)?.type ?? 'text'
+    const operators = getOperatorsForType(nextType)
+    onUpdate({
+      ...filter,
+      column: path,
+      operator: operators.includes(filter.operator) ? filter.operator : operators[0],
+      ...(nextType !== type && { value: '', valueEnd: undefined }),
+    })
+  }
+
   return (
-    <div className="flex items-center gap-2 p-2 bg-surface-0 rounded-lg" role="group" aria-label="Filter condition">
-      {/* Column selector */}
-      <div className="relative">
-        <label className="sr-only" htmlFor={`filter-column-${filter.id}`}>Column</label>
-        <select
-          id={`filter-column-${filter.id}`}
-          value={filter.column}
-          onChange={(e) => onUpdate({ ...filter, column: e.target.value })}
-          className="appearance-none px-2 py-1.5 pr-7 text-xs rounded bg-base border border-border text-text focus:border-mauve focus:outline-none focus:ring-2 focus:ring-mauve/50 cursor-pointer"
-        >
-          {columns.map((col) => (
-            <option key={col.path} value={col.path}>
-              {col.name}
-            </option>
-          ))}
-        </select>
-        <CaretDown
-          size={10}
-          weight="bold"
-          className="absolute right-2 top-1/2 -translate-y-1/2 text-overlay-0 pointer-events-none"
-          aria-hidden="true"
-        />
-      </div>
-      
-      {/* Operator selector */}
-      <div className="relative">
-        <label className="sr-only" htmlFor={`filter-operator-${filter.id}`}>Operator</label>
-        <select
-          id={`filter-operator-${filter.id}`}
-          value={filter.operator}
-          onChange={(e) => onUpdate({ ...filter, operator: e.target.value as FilterOperator })}
-          className="appearance-none px-2 py-1.5 pr-7 text-xs rounded bg-base border border-border text-text focus:border-mauve focus:outline-none focus:ring-2 focus:ring-mauve/50 cursor-pointer min-w-[100px]"
-        >
-          {availableOperators.map((op) => (
-            <option key={op} value={op}>
-              {operatorLabels[op]}
-            </option>
-          ))}
-        </select>
-        <CaretDown
-          size={10}
-          weight="bold"
-          className="absolute right-2 top-1/2 -translate-y-1/2 text-overlay-0 pointer-events-none"
-          aria-hidden="true"
-        />
-      </div>
-      
-      {/* Value input */}
+    <>
+      <Picker
+        label="Field"
+        className="w-40"
+        value={filter.column}
+        options={columns.map((column) => ({ value: column.path, label: column.name }))}
+        onChange={handleColumnChange}
+      />
+      <Picker<FilterOperator>
+        label="Condition"
+        className="w-32"
+        value={filter.operator}
+        options={getOperatorsForType(type).map((operator) => ({ value: operator, label: operatorLabels[operator] }))}
+        onChange={(operator) => onUpdate({ ...filter, operator })}
+      />
       {operatorNeedsValue(filter.operator) && (
+        <Input
+          type={inputType}
+          value={filter.value?.toString() ?? ''}
+          onChange={(event) => onUpdate({ ...filter, value: parse(event.target.value) })}
+          placeholder="Value"
+          aria-label="Value"
+          className="h-7 min-w-24 max-w-64 flex-1 px-2 text-xs"
+        />
+      )}
+      {operatorNeedsTwoValues(filter.operator) && (
         <>
+          <span className="text-xs text-overlay-0">and</span>
           <Input
-            type={columnType === 'number' ? 'number' : columnType === 'date' ? 'date' : 'text'}
-            value={filter.value?.toString() || ''}
-            onChange={(e) => {
-              const value = columnType === 'number' ? Number(e.target.value) : e.target.value
-              onUpdate({ ...filter, value })
-            }}
-            placeholder="Value..."
-            aria-label="Filter value"
-            className="flex-1 h-7 text-xs min-w-[120px]"
+            type={inputType}
+            value={filter.valueEnd?.toString() ?? ''}
+            onChange={(event) => onUpdate({ ...filter, valueEnd: parse(event.target.value) })}
+            placeholder="Value"
+            aria-label="Upper value"
+            className="h-7 min-w-24 max-w-64 flex-1 px-2 text-xs"
           />
-          
-          {operatorNeedsTwoValues(filter.operator) && (
-            <>
-              <span className="text-xs text-overlay-0" aria-hidden="true">and</span>
-              <Input
-                type={columnType === 'number' ? 'number' : columnType === 'date' ? 'date' : 'text'}
-                value={filter.valueEnd?.toString() || ''}
-                onChange={(e) => {
-                  const value = columnType === 'number' ? Number(e.target.value) : e.target.value
-                  onUpdate({ ...filter, valueEnd: value })
-                }}
-                placeholder="End value..."
-                aria-label="Filter end value"
-                className="flex-1 h-7 text-xs min-w-[120px]"
-              />
-            </>
-          )}
         </>
       )}
-      
-      {/* Remove button */}
-      <button
-        onClick={onRemove}
-        className="p-1.5 rounded text-overlay-0 hover:text-red hover:bg-red/10 transition-colors focus:outline-none focus:ring-2 focus:ring-red/50"
-        title="Remove filter"
-        aria-label="Remove this filter condition"
-      >
-        <Trash size={14} aria-hidden="true" />
-      </button>
-    </div>
+    </>
   )
 }
 
-function FilterGroupComponent({
+const LOGIC_OPTIONS: { value: FilterGroup['logic']; label: string }[] = [
+  { value: 'AND', label: 'and' },
+  { value: 'OR', label: 'or' },
+]
+
+function FilterGroupRows({
   group,
   columns,
   onUpdate,
-  onRemove,
-  isRoot = false,
+  isNested = false,
 }: {
   group: FilterGroup
   columns: ColumnInfo[]
   onUpdate: (group: FilterGroup) => void
-  onRemove?: () => void
-  isRoot?: boolean
+  isNested?: boolean
 }) {
+  const append = (entry: SearchFilter | FilterGroup) => onUpdate({ ...group, filters: [...group.filters, entry] })
+
   const addFilter = () => {
-    const newFilter: SearchFilter = {
+    const column = columns.find((candidate) => candidate.name === 'title') ?? columns[0]
+    append({
       id: crypto.randomUUID(),
-      column: columns[0]?.path || 'data.content',
-      operator: 'contains',
+      column: column?.path ?? 'data.content',
+      operator: !column || column.type === 'text' ? 'contains' : getOperatorsForType(column.type)[0],
       value: '',
-    }
-    onUpdate({
-      ...group,
-      filters: [...group.filters, newFilter],
     })
   }
-  
-  const addGroup = () => {
-    const newGroup: FilterGroup = {
-      id: crypto.randomUUID(),
-      logic: group.logic === 'AND' ? 'OR' : 'AND',
-      filters: [],
-    }
-    onUpdate({
-      ...group,
-      filters: [...group.filters, newGroup],
-    })
-  }
-  
-  const updateFilter = (index: number, filter: SearchFilter | FilterGroup) => {
-    const newFilters = [...group.filters]
-    newFilters[index] = filter
-    onUpdate({ ...group, filters: newFilters })
-  }
-  
-  const removeFilter = (index: number) => {
-    const newFilters = group.filters.filter((_, i) => i !== index)
-    onUpdate({ ...group, filters: newFilters })
-  }
-  
-  const toggleLogic = () => {
-    onUpdate({ ...group, logic: group.logic === 'AND' ? 'OR' : 'AND' })
-  }
-  
+
+  const addGroup = () =>
+    append({ id: crypto.randomUUID(), logic: group.logic === 'AND' ? 'OR' : 'AND', filters: [] })
+
+  const update = (index: number, entry: SearchFilter | FilterGroup) =>
+    onUpdate({ ...group, filters: group.filters.map((current, i) => (i === index ? entry : current)) })
+
+  const remove = (index: number) => onUpdate({ ...group, filters: group.filters.filter((_, i) => i !== index) })
+
   return (
-    <div
-      className={cn(
-        'space-y-2',
-        !isRoot && 'p-3 border border-border rounded-lg bg-mantle/50'
-      )}
-      role="group"
-      aria-label={isRoot ? 'Filter conditions' : `${group.logic} filter group`}
-    >
-      {/* Group header */}
-      {!isRoot && (
-        <div className="flex items-center justify-between mb-2">
-          <button
-            onClick={toggleLogic}
-            className={cn(
-              'px-2 py-0.5 text-xs font-semibold rounded transition-colors focus:outline-none focus:ring-2 focus:ring-mauve',
-              group.logic === 'AND'
-                ? 'bg-blue/20 text-blue'
-                : 'bg-peach/20 text-peach'
-            )}
-            aria-label={`Toggle logic operator, currently ${group.logic}`}
-          >
-            {group.logic}
-          </button>
-          {onRemove && (
-            <button
-              onClick={onRemove}
-              className="p-1 rounded text-overlay-0 hover:text-red hover:bg-red/10 transition-colors focus:outline-none focus:ring-2 focus:ring-red/50"
-              title="Remove group"
-              aria-label="Remove this filter group"
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      )}
-      
-      {/* Filters */}
-      <div className="space-y-2" role="list" aria-label="Filter conditions list">
-        {group.filters.map((filter, index) => (
-          <div key={'id' in filter ? filter.id : index} className="relative" role="listitem">
-            {/* Logic connector */}
-            {index > 0 && (
-              <div className="absolute -top-3 left-4 flex items-center">
-                <button
-                  onClick={toggleLogic}
-                  className={cn(
-                    'px-1.5 py-0.5 text-[10px] font-medium rounded transition-colors focus:outline-none focus:ring-2 focus:ring-mauve',
-                    group.logic === 'AND'
-                      ? 'bg-blue/10 text-blue hover:bg-blue/20'
-                      : 'bg-peach/10 text-peach hover:bg-peach/20'
-                  )}
-                  aria-label={`Toggle logic operator between filters, currently ${group.logic}`}
-                >
-                  {group.logic}
-                </button>
-              </div>
-            )}
-            
-            {'logic' in filter ? (
-              <FilterGroupComponent
-                group={filter as FilterGroup}
-                columns={columns}
-                onUpdate={(updated) => updateFilter(index, updated)}
-                onRemove={() => removeFilter(index)}
+    <div className={cn('space-y-1.5', isNested && 'min-w-0 flex-1 border-l border-border pl-3')}>
+      {group.filters.map((entry, index) => (
+        <div key={entry.id} className="flex items-start gap-2">
+          <div className="flex h-7 w-16 shrink-0 items-center text-xs text-overlay-0">
+            {index === 0 ? (
+              'Where'
+            ) : index === 1 ? (
+              <Picker
+                label="Combine conditions with"
+                className="w-full"
+                value={group.logic}
+                options={LOGIC_OPTIONS}
+                onChange={(logic) => onUpdate({ ...group, logic })}
               />
             ) : (
-              <FilterRow
-                filter={filter as SearchFilter}
-                columns={columns}
-                onUpdate={(updated) => updateFilter(index, updated)}
-                onRemove={() => removeFilter(index)}
-              />
+              <span className="pl-2">{group.logic.toLowerCase()}</span>
             )}
           </div>
-        ))}
-      </div>
-      
-      {/* Add buttons */}
-      <div className="flex items-center gap-2 pt-1" role="toolbar" aria-label="Filter actions">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={addFilter}
-          className="text-xs gap-1.5"
-          aria-label="Add a new filter condition"
-        >
-          <Plus size={12} weight="bold" aria-hidden="true" />
-          Add Filter
+          {'logic' in entry ? (
+            <FilterGroupRows
+              group={entry}
+              columns={columns}
+              onUpdate={(updated) => update(index, updated)}
+              isNested
+            />
+          ) : (
+            <FilterRow filter={entry} columns={columns} onUpdate={(updated) => update(index, updated)} />
+          )}
+          <IconButton label={'logic' in entry ? 'Remove group' : 'Remove condition'} onClick={() => remove(index)}>
+            <X size={12} aria-hidden="true" />
+          </IconButton>
+        </div>
+      ))}
+      <div className="-ml-2 flex items-center gap-1">
+        <Button size="sm" variant="ghost" onClick={addFilter}>
+          Add condition
         </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={addGroup}
-          className="text-xs gap-1.5"
-          aria-label="Add a new filter group for nested conditions"
-        >
-          <Plus size={12} weight="bold" aria-hidden="true" />
-          Add Group
-        </Button>
+        {!isNested && (
+          <Button size="sm" variant="ghost" onClick={addGroup}>
+            Add group
+          </Button>
+        )}
       </div>
     </div>
   )
 }
 
-export function FilterBuilder({ columns, onApply }: FilterBuilderProps) {
-  const {
-    filterBuilderOpen,
-    setFilterBuilderOpen,
-    activeFilter,
-    setActiveFilter,
-    saveFilter,
-  } = useFilterStore()
-  
-  const [showSaveDialog, setShowSaveDialog] = useState(false)
-  const [filterName, setFilterName] = useState('')
-  
-  // Initialize filter group if none exists
-  const currentFilter: FilterGroup = activeFilter || {
-    id: crypto.randomUUID(),
-    logic: 'AND',
-    filters: [],
+const newGroup = (): FilterGroup => ({ id: crypto.randomUUID(), logic: 'AND', filters: [] })
+
+/** Structured filters above the table. Every edit applies immediately. */
+export function FilterBuilder({ columns }: { columns: ColumnInfo[] }) {
+  const { filterBuilderOpen, activeFilter, setActiveFilter, clearFilter, saveFilter } = useFilterStore()
+  const [isNaming, setIsNaming] = useState(false)
+  const [name, setName] = useState('')
+
+  if (!filterBuilderOpen) return null
+
+  const group = activeFilter ?? newGroup()
+  const isEmpty = group.filters.length === 0
+
+  const handleSave = (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!name.trim() || isEmpty) return
+    saveFilter(name.trim(), group)
+    setName('')
+    setIsNaming(false)
   }
-  
-  const handleApply = () => {
-    if (currentFilter.filters.length === 0) {
-      setActiveFilter(null)
-    } else {
-      setActiveFilter(currentFilter)
-    }
-    onApply()
-    setFilterBuilderOpen(false)
-  }
-  
-  const handleClear = () => {
-    setActiveFilter(null)
-    onApply()
-  }
-  
-  const handleSave = () => {
-    if (filterName.trim() && currentFilter.filters.length > 0) {
-      saveFilter(filterName.trim(), currentFilter)
-      setFilterName('')
-      setShowSaveDialog(false)
-    }
-  }
-  
+
   return (
-    <>
-      {/* Filter Builder Panel */}
-      {filterBuilderOpen && (
-        <div 
-          className="border-b border-border bg-base p-4"
-          role="region"
-          aria-label="Filter builder"
-        >
-          <div className="flex items-center justify-between mb-4">
-            <h3 id="filter-builder-title" className="text-sm font-semibold text-text">Filter Builder</h3>
-            <div className="flex items-center gap-2" role="toolbar" aria-label="Filter builder actions">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setShowSaveDialog(true)}
-                disabled={currentFilter.filters.length === 0}
-                className="text-xs gap-1.5"
-                aria-label="Save current filter"
-              >
-                <FloppyDisk size={14} aria-hidden="true" />
-                Save
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleClear}
-                className="text-xs"
-                aria-label="Clear all filters"
-              >
-                Clear
-              </Button>
-              <Button size="sm" onClick={handleApply} className="text-xs" aria-label="Apply filter to results">
-                Apply Filter
-              </Button>
-              <button
-                onClick={() => setFilterBuilderOpen(false)}
-                className="p-1 rounded text-overlay-0 hover:text-text hover:bg-surface-0 transition-colors focus:outline-none focus:ring-2 focus:ring-mauve"
-                aria-label="Close filter builder"
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-          
-          <FilterGroupComponent
-            group={currentFilter}
-            columns={columns}
-            onUpdate={setActiveFilter}
-            isRoot
-          />
+    <section aria-label="Filter builder" className="flex shrink-0 items-start gap-4 border-b border-border px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <FilterGroupRows
+          group={group}
+          columns={columns}
+          onUpdate={(next) => setActiveFilter(next.filters.length > 0 ? next : null)}
+        />
+      </div>
+      {!isEmpty && (
+        <div className="flex shrink-0 items-center gap-1">
+          <Button size="sm" variant="ghost" onClick={clearFilter}>
+            Clear
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setIsNaming(true)}>
+            Save filter
+          </Button>
         </div>
       )}
-      
-      {/* Save Filter Dialog */}
-      <Dialog open={showSaveDialog} onOpenChange={setShowSaveDialog}>
-        <DialogContent className="max-w-sm" aria-describedby="save-filter-description">
+
+      <Dialog open={isNaming} onOpenChange={setIsNaming}>
+        <DialogContent className="max-w-sm" aria-describedby={undefined}>
           <DialogHeader>
-            <DialogTitle>Save Filter</DialogTitle>
+            <DialogTitle>Save filter</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4 pt-2">
-            <p id="save-filter-description" className="sr-only">
-              Enter a name for your filter to save it for later use.
-            </p>
+          <form onSubmit={handleSave} className="space-y-4">
             <Input
-              value={filterName}
-              onChange={(e) => setFilterName(e.target.value)}
-              placeholder="Filter name..."
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Name"
               aria-label="Filter name"
-              onKeyDown={(e) => e.key === 'Enter' && handleSave()}
               autoFocus
             />
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => setShowSaveDialog(false)}>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setIsNaming(false)}>
                 Cancel
               </Button>
-              <Button onClick={handleSave} disabled={!filterName.trim()}>
+              <Button type="submit" disabled={!name.trim()}>
                 Save
               </Button>
-            </div>
-          </div>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
-    </>
+    </section>
   )
 }

@@ -18,6 +18,8 @@ interface TabsState {
   
   addTab: (tab: Omit<Tab, 'id'>) => string
   closeTab: (id: string) => void
+  /** Closes tabs that show this table, after it was deleted. */
+  closeTableTabs: (tableId: string) => void
   closeOtherTabs: (id: string) => void
   closeTabsToRight: (id: string) => void
   closeTabsToLeft: (id: string) => void
@@ -73,6 +75,10 @@ export const useTabsStore = create<TabsState>()(
           
           return { tabs: newTabs, activeTabId: newActiveId }
         })
+      },
+
+      closeTableTabs: (tableId) => {
+        for (const tab of get().tabs) if (tab.tableId === tableId) get().closeTab(tab.id)
       },
 
       closeOtherTabs: (id) => {

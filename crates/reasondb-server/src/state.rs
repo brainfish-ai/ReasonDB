@@ -252,6 +252,8 @@ pub struct ServerConfig {
     pub max_upload_size: usize,
     /// Enable CORS
     pub enable_cors: bool,
+    /// Explicit CORS policy (configured via REASONDB_CORS_ORIGINS)
+    pub cors: crate::cors::CorsConfig,
     /// Generate summaries during ingestion
     pub generate_summaries: bool,
     /// Default chunking strategy: "agentic" or "markdown_aware"
@@ -271,7 +273,8 @@ impl Default for ServerConfig {
             port: 3000,
             db_path: "reasondb.redb".to_string(),
             max_upload_size: 100 * 1024 * 1024, // 100MB
-            enable_cors: true,
+            enable_cors: false,
+            cors: crate::cors::CorsConfig::disabled(),
             generate_summaries: true,
             chunk_strategy: "markdown_aware".to_string(),
             auth: AuthConfig::default(),

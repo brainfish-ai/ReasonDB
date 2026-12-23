@@ -1,170 +1,230 @@
-import {
-  PlugsConnected,
-  BookOpen,
-  Lightning,
-  Brain,
-  MagnifyingGlass,
-} from '@phosphor-icons/react'
-import { open } from '@tauri-apps/plugin-shell'
-import { cn } from '@/lib/utils'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { Button } from '@/components/ui/Button'
+import { Input } from '@/components/ui/Input'
+import { Label } from '@/components/ui/Label'
+import { TextLink } from '@/components/ui/TextLink'
+import { ConnectionNotice, MixedContentNotice } from '@/components/connection/ConnectionNotice'
+import { RememberKeyField } from '@/components/connection/RememberKeyField'
 import { useConnectionStore } from '@/stores/connectionStore'
-import logoUrl from '@/assets/logo.svg'
+import { setClient } from '@/lib/api'
+import {
+  checkConnection,
+  describeConnectionError,
+  describeSuccess,
+  type ConnectionStatus,
+} from '@/lib/connection-check'
+import { DOCS } from '@/lib/links'
+import { isTauriRuntime, parseServerUrl } from '@/lib/runtime'
 
-interface WelcomeScreenProps {
-  onNewConnection: () => void
-}
+export function WelcomeScreen() {
+  const {
+    connections,
+    connectionError,
+    addConnection,
+    updateConnection,
+    setActiveConnection,
+    setConnecting,
+    setConnectionError,
+  } = useConnectionStore()
 
-export function WelcomeScreen({ onNewConnection }: WelcomeScreenProps) {
-  const { connections, setActiveConnection } = useConnectionStore()
+  const isBrowser = !isTauriRuntime()
+  const apiKeyInputRef = useRef<HTMLInputElement>(null)
 
-  const features = [
-    {
-      icon: Brain,
-      title: 'Hierarchical Reasoning',
-      description: 'LLM-guided tree traversal over your documents. Not chunks, not embeddings.',
-      color: 'text-mauve',
-    },
-    {
-      icon: MagnifyingGlass,
-      title: 'Full Audit Trail',
-      description: '4-phase trace per query. Logged, replayable, and auditable.',
-      color: 'text-blue',
-    },
-    {
-      icon: Lightning,
-      title: 'Built in Rust',
-      description: 'Single binary, deploy anywhere, bring your own LLM',
-      color: 'text-yellow',
-    },
-  ]
+  const [serverUrl, setServerUrl] = useState('http://localhost:4444')
+  const [name, setName] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [rememberKey, setRememberKey] = useState(false)
+  const [pending, setPending] = useState<'connect' | 'test' | null>(null)
+  const [formStatus, setFormStatus] = useState<ConnectionStatus | null>(null)
+
+  const parsedUrl = useMemo(() => {
+    try {
+      return parseServerUrl(serverUrl)
+    } catch {
+      return null
+    }
+  }, [serverUrl])
+
+  // A failed attempt from the connection list lands here too, so every error has one home.
+  const status = formStatus ?? (connectionError ? describeConnectionError(connectionError) : null)
+
+  const clearStatus = () => {
+    setFormStatus(null)
+    setConnectionError(null)
+  }
+
+  const run = async (action: 'connect' | 'test') => {
+    clearStatus()
+
+    let target
+    try {
+      target = parseServerUrl(serverUrl)
+    } catch (error) {
+      setFormStatus({
+        kind: 'error',
+        title: error instanceof Error ? error.message : 'Enter a valid server URL',
+      })
+      return
+    }
+
+    const trimmedKey = apiKey.trim()
+    setPending(action)
+    if (action === 'connect') setConnecting(true)
+
+    try {
+      const check = await checkConnection({ ...target, apiKey: trimmedKey })
+
+      if (!check.ok) {
+        setFormStatus(check.status)
+        if (check.needsApiKey) apiKeyInputRef.current?.focus()
+        return
+      }
+
+      if (action === 'test') {
+        setFormStatus(describeSuccess(check, Boolean(trimmedKey)))
+        return
+      }
+
+      const existing = connections.find(
+        (c) =>
+          c.host === target.host &&
+          c.port === target.port &&
+          (c.basePath ?? '') === (target.basePath ?? '') &&
+          c.ssl === target.ssl,
+      )
+
+      let targetId: string
+      if (existing) {
+        updateConnection(existing.id, {
+          name: name.trim() || existing.name,
+          apiKey: trimmedKey || existing.apiKey,
+          rememberApiKey: trimmedKey ? rememberKey : existing.rememberApiKey,
+        })
+        targetId = existing.id
+      } else {
+        targetId = addConnection({
+          name: name.trim() || target.host,
+          host: target.host,
+          port: target.port,
+          basePath: target.basePath,
+          apiKey: trimmedKey || undefined,
+          rememberApiKey: trimmedKey ? rememberKey : false,
+          ssl: target.ssl,
+        }).id
+      }
+
+      setClient(targetId, check.client)
+      setActiveConnection(targetId)
+    } catch (error) {
+      setFormStatus(describeConnectionError(error instanceof Error ? error.message : 'Connection failed'))
+    } finally {
+      setPending(null)
+      setConnecting(false)
+    }
+  }
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
+    void run('connect')
+  }
 
   return (
-    <div className="h-full flex items-center justify-center bg-base p-8">
-      <div className="max-w-2xl w-full space-y-8">
-        {/* Header */}
-        <div className="text-center space-y-4">
-          <div className="flex items-center justify-center gap-3">
-            <div className="p-4 rounded-2xl bg-linear-to-br from-green/10 to-green/5 border border-green/20">
-              <img src={logoUrl} alt="ReasonDB" className="h-12 w-12 object-contain" aria-hidden="true" />
-            </div>
+    <div className="h-full overflow-auto bg-base">
+      {/* Anchored from the top so notices below the buttons never move the form */}
+      <div className="mx-auto w-full max-w-[424px] px-6 pb-12 pt-[10vh]">
+        <h1 className="text-xl font-semibold tracking-[-0.01em] text-text">Connect to a server</h1>
+        <p className="mt-1 text-sm leading-5 text-overlay-0">
+          {isBrowser
+            ? 'Requests go straight from this browser to your ReasonDB server.'
+            : 'Enter the address of a running ReasonDB server.'}
+        </p>
+
+        <form onSubmit={handleSubmit} className="mt-7 space-y-4" noValidate>
+          <div className="space-y-1.5">
+            <Label htmlFor="quick-server-url">Server URL</Label>
+            <Input
+              id="quick-server-url"
+              type="text"
+              inputMode="url"
+              value={serverUrl}
+              onChange={(e) => {
+                setServerUrl(e.target.value)
+                clearStatus()
+              }}
+              placeholder="https://db.example.com"
+              autoComplete="url"
+              spellCheck={false}
+              className="font-mono text-[13px]"
+            />
           </div>
-          <div>
-            <h1 className="text-2xl font-bold text-text">
-              Welcome to ReasonDB
-            </h1>
-            <p className="text-subtext-0 mt-2">
-              The AI database that reasons beyond RAG
-            </p>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="quick-conn-name">
+              Name <span className="font-normal text-overlay-0">(optional)</span>
+            </Label>
+            <Input
+              id="quick-conn-name"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={parsedUrl?.host ?? 'Production'}
+              autoComplete="off"
+            />
           </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="quick-api-key">
+              API key <span className="font-normal text-overlay-0">(if the server requires one)</span>
+            </Label>
+            <Input
+              ref={apiKeyInputRef}
+              id="quick-api-key"
+              type="password"
+              value={apiKey}
+              onChange={(e) => {
+                setApiKey(e.target.value)
+                clearStatus()
+              }}
+              autoComplete="off"
+              className="font-mono text-[13px]"
+            />
+          </div>
+
+          <RememberKeyField id="quick-remember-key" checked={rememberKey} onChange={setRememberKey} />
+
+          <div className="flex items-center gap-2 pt-1.5">
+            <Button type="submit" size="lg" loading={pending === 'connect'} disabled={pending !== null}>
+              Connect
+            </Button>
+            <Button
+              variant="outline"
+              size="lg"
+              type="button"
+              onClick={() => void run('test')}
+              loading={pending === 'test'}
+              disabled={pending !== null}
+            >
+              Test connection
+            </Button>
+          </div>
+        </form>
+
+        <div className="mt-4 space-y-2 empty:hidden">
+          <MixedContentNotice target={parsedUrl} />
+          {status && <ConnectionNotice status={status} />}
         </div>
 
-        {/* Quick actions */}
-        <section aria-label="Quick actions">
-          <div className="grid grid-cols-2 gap-4">
-            <button
-              onClick={onNewConnection}
-              className={cn(
-                'flex items-center gap-3 p-4 rounded-lg',
-                'bg-surface-0 hover:bg-surface-1 border border-border',
-                'transition-all hover:border-green/50 group'
-              )}
-            >
-              <div className="p-2 rounded-lg bg-green/10 text-green group-hover:bg-green/20 transition-colors" aria-hidden="true">
-                <PlugsConnected size={20} weight="bold" />
-              </div>
-              <div className="text-left">
-                <div className="text-sm font-medium text-text">
-                  New Connection
-                </div>
-                <div className="text-xs text-subtext-0">
-                  Connect to a database
-                </div>
-              </div>
-            </button>
-
-            <button
-              onClick={() => open('https://reasondb.ai/')}
-              className={cn(
-                'flex items-center gap-3 p-4 rounded-lg',
-                'bg-surface-0 hover:bg-surface-1 border border-border',
-                'transition-all hover:border-yellow/50 group'
-              )}
-            >
-              <div className="p-2 rounded-lg bg-yellow/10 text-yellow group-hover:bg-yellow/20 transition-colors" aria-hidden="true">
-                <BookOpen size={20} weight="bold" />
-              </div>
-              <div className="text-left">
-                <div className="text-sm font-medium text-text">Documentation</div>
-                <div className="text-xs text-subtext-0">Learn RQL syntax</div>
-              </div>
-            </button>
-          </div>
-        </section>
-
-        {/* Recent connections */}
-        {connections.length > 0 && (
-          <section aria-label="Recent connections" className="space-y-3">
-            <h2 className="text-sm font-medium text-subtext-0 uppercase tracking-wide">
-              Recent Connections
-            </h2>
-            <ul className="space-y-2" role="list">
-              {connections.slice(0, 3).map((conn) => (
-                <li key={conn.id}>
-                  <button
-                    onClick={() => setActiveConnection(conn.id)}
-                    className={cn(
-                      'w-full flex items-center gap-3 p-3 rounded-lg',
-                      'bg-surface-0/50 hover:bg-surface-0 border border-border',
-                      'transition-colors text-left'
-                    )}
-                  >
-                    <div
-                      className="w-2 h-2 rounded-full"
-                      style={{ backgroundColor: conn.color || '#60a5fa' }}
-                      aria-hidden="true"
-                    />
-                    <div className="flex-1">
-                      <div className="text-sm font-medium text-text">
-                        {conn.name}
-                      </div>
-                      <div className="text-xs text-overlay-0">
-                        {conn.host}:{conn.port}
-                      </div>
-                    </div>
-                    {conn.lastUsedAt && (
-                      <div className="text-xs text-overlay-0">
-                        <time dateTime={new Date(conn.lastUsedAt).toISOString()}>
-                          {new Date(conn.lastUsedAt).toLocaleDateString()}
-                        </time>
-                      </div>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {/* Features */}
-        <section aria-label="Features" className="grid grid-cols-3 gap-4 pt-4 border-t border-border">
-          {features.map((feature) => (
-            <div
-              key={feature.title}
-              className="text-center space-y-2 p-3 rounded-lg hover:bg-surface-0/50 transition-colors"
-            >
-              <feature.icon
-                size={24}
-                weight="duotone"
-                className={cn('mx-auto', feature.color)}
-                aria-hidden="true"
-              />
-              <div className="text-xs font-medium text-text">
-                {feature.title}
-              </div>
-              <div className="text-xs text-overlay-0">{feature.description}</div>
-            </div>
-          ))}
-        </section>
+        <div className="mt-7 space-y-1.5 text-[13px] leading-5 text-overlay-0">
+          {isBrowser && (
+            <p>
+              Remote servers must allow this page first.{' '}
+              <TextLink href={DOCS.webClient}>Setup guide</TextLink>
+            </p>
+          )}
+          <p>
+            No server yet? <TextLink href={DOCS.quickstart}>Follow the quickstart</TextLink>
+          </p>
+        </div>
       </div>
     </div>
   )

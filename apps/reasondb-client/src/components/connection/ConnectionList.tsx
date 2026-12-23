@@ -1,344 +1,155 @@
-import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
-import {
-  Database,
-  DotsThree,
-  Pencil,
-  Trash,
-  Plugs,
-  PlugsConnected,
-  CaretRight,
-  FolderSimple,
-} from '@phosphor-icons/react'
+import { useMemo, useState } from 'react'
+import { CaretRight, CircleNotch } from '@phosphor-icons/react'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { ContextMenu, MenuButton, type MenuAction } from '@/components/ui/Menu'
 import { useConnectionStore, type Connection } from '@/stores/connectionStore'
+import { formatServerUrl } from '@/lib/runtime'
 import { cn } from '@/lib/utils'
 
 interface ConnectionListProps {
+  connectingId: string | null
   onEdit: (connection: Connection) => void
   onConnect: (connection: Connection) => void
 }
 
-interface GroupedConnections {
-  [key: string]: Connection[]
-}
+const UNGROUPED = ''
 
-export function ConnectionList({ onEdit, onConnect }: ConnectionListProps) {
-  const { connections, activeConnectionId, deleteConnection, setActiveConnection } =
-    useConnectionStore()
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set(['ungrouped']))
-  const [contextMenu, setContextMenu] = useState<{
-    connection: Connection
-    x: number
-    y: number
-  } | null>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
+export function ConnectionList({ connectingId, onEdit, onConnect }: ConnectionListProps) {
+  const { connections, deleteConnection } = useConnectionStore()
+  const [deleting, setDeleting] = useState<Connection | null>(null)
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
 
-  const groupedConnections = useMemo(() => {
-    const grouped: GroupedConnections = {}
-    
-    connections.forEach((conn) => {
-      const group = conn.group || 'ungrouped'
-      if (!grouped[group]) {
-        grouped[group] = []
-      }
-      grouped[group].push(conn)
-    })
-
-    Object.keys(grouped).forEach((group) => {
-      grouped[group].sort((a, b) => a.name.localeCompare(b.name))
-    })
-
-    return grouped
+  const groups = useMemo(() => {
+    const byGroup = new Map<string, Connection[]>()
+    for (const connection of connections) {
+      const group = connection.group ?? UNGROUPED
+      byGroup.set(group, [...(byGroup.get(group) ?? []), connection])
+    }
+    return [...byGroup.entries()]
+      .map(([group, items]) => ({
+        group,
+        items: items.sort((a, b) => a.name.localeCompare(b.name)),
+      }))
+      .sort((a, b) => {
+        if (a.group === UNGROUPED) return -1
+        if (b.group === UNGROUPED) return 1
+        return a.group.localeCompare(b.group)
+      })
   }, [connections])
 
-  const sortedGroups = useMemo(() => {
-    const groups = Object.keys(groupedConnections)
-    return groups.sort((a, b) => {
-      if (a === 'ungrouped') return 1
-      if (b === 'ungrouped') return -1
-      return a.localeCompare(b)
-    })
-  }, [groupedConnections])
-
   const toggleGroup = (group: string) => {
-    setExpandedGroups((prev) => {
+    setCollapsedGroups((prev) => {
       const next = new Set(prev)
-      if (next.has(group)) {
-        next.delete(group)
-      } else {
-        next.add(group)
-      }
+      if (!next.delete(group)) next.add(group)
       return next
     })
   }
 
-  const closeContextMenu = useCallback(() => {
-    setContextMenu(null)
-  }, [])
-
-  useEffect(() => {
-    if (!contextMenu) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeContextMenu()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [contextMenu, closeContextMenu])
-
-  useEffect(() => {
-    if (contextMenu && menuRef.current) {
-      const firstButton = menuRef.current.querySelector<HTMLButtonElement>('button')
-      firstButton?.focus()
-    }
-  }, [contextMenu])
-
-  const handleContextMenu = (e: React.MouseEvent, connection: Connection) => {
-    e.preventDefault()
-    setContextMenu({
-      connection,
-      x: e.clientX,
-      y: e.clientY,
-    })
-  }
-
-  const handleConnect = (connection: Connection) => {
-    if (activeConnectionId === connection.id) {
-      setActiveConnection(null)
-    } else {
-      onConnect(connection)
-    }
-    closeContextMenu()
-  }
-
-  const handleEdit = (connection: Connection) => {
-    onEdit(connection)
-    closeContextMenu()
-  }
-
-  const handleDelete = (connection: Connection) => {
-    deleteConnection(connection.id)
-    closeContextMenu()
-  }
-
-  const handleMenuKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault()
-      const buttons = menuRef.current?.querySelectorAll<HTMLButtonElement>('button')
-      if (!buttons) return
-      const focused = document.activeElement as HTMLElement
-      const idx = Array.from(buttons).indexOf(focused as HTMLButtonElement)
-      const next = e.key === 'ArrowDown'
-        ? buttons[(idx + 1) % buttons.length]
-        : buttons[(idx - 1 + buttons.length) % buttons.length]
-      next.focus()
-    }
-  }
-
   if (connections.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center p-6 text-center">
-        <Database size={48} className="text-overlay-0 mb-3" weight="duotone" aria-hidden="true" />
-        <p className="text-sm text-subtext-0">No connections yet</p>
-        <p className="text-xs text-overlay-0 mt-1">
-          Click "New Connection" to get started
-        </p>
-      </div>
+      <p className="px-2 py-1 text-[13px] leading-5 text-overlay-0">
+        Servers you connect to are saved here.
+      </p>
     )
   }
 
   return (
-    <div className="relative" onClick={closeContextMenu}>
-      {sortedGroups.map((group) => (
-        <div key={group} className="mb-1">
-          {group !== 'ungrouped' && (
-            <button
-              onClick={() => toggleGroup(group)}
-              className={cn(
-                'w-full flex items-center gap-2 px-2 py-1.5 text-xs font-medium',
-                'text-subtext-0 hover:text-text hover:bg-surface-0/50 rounded-md transition-colors'
-              )}
-              aria-expanded={expandedGroups.has(group)}
-            >
-              <CaretRight
-                size={12}
-                weight="bold"
-                className={cn(
-                  'transition-transform duration-200',
-                  expandedGroups.has(group) && 'rotate-90'
-                )}
-                aria-hidden="true"
-              />
-              <FolderSimple size={14} weight="duotone" aria-hidden="true" />
-              <span>{group}</span>
-              <span className="ml-auto text-overlay-0">
-                {groupedConnections[group].length}
-              </span>
-            </button>
-          )}
-
-          <div
-            className={cn(
-              'overflow-hidden transition-all duration-200',
-              group !== 'ungrouped' && !expandedGroups.has(group) && 'h-0'
+    <div className="space-y-2">
+      {groups.map(({ group, items }) => {
+        const collapsed = collapsedGroups.has(group)
+        return (
+          <section key={group} aria-label={group || 'Connections'}>
+            {group !== UNGROUPED && (
+              <button
+                type="button"
+                onClick={() => toggleGroup(group)}
+                aria-expanded={!collapsed}
+                className="flex h-6 w-full items-center gap-1 rounded px-2 text-xs text-overlay-0 transition-colors duration-100 hover:text-text"
+              >
+                <span className="truncate">{group}</span>
+                <CaretRight
+                  size={10}
+                  className={cn('shrink-0 transition-transform duration-100', !collapsed && 'rotate-90')}
+                  aria-hidden="true"
+                />
+              </button>
             )}
-          >
-            {groupedConnections[group].map((connection) => (
-              <ConnectionItem
-                key={connection.id}
-                connection={connection}
-                isActive={activeConnectionId === connection.id}
-                isGrouped={group !== 'ungrouped'}
-                onConnect={() => handleConnect(connection)}
-                onEdit={() => handleEdit(connection)}
-                onContextMenu={(e) => handleContextMenu(e, connection)}
-              />
-            ))}
-          </div>
-        </div>
-      ))}
-
-      {/* Context Menu */}
-      {contextMenu && (
-        <div
-          ref={menuRef}
-          role="menu"
-          aria-label={`Actions for ${contextMenu.connection.name}`}
-          className={cn(
-            'fixed z-50 min-w-[160px] rounded-md border border-border',
-            'bg-mantle shadow-lg py-1'
-          )}
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={handleMenuKeyDown}
-        >
-          <button
-            role="menuitem"
-            onClick={() => handleConnect(contextMenu.connection)}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-surface-0 text-left focus:bg-surface-0 focus:outline-none"
-          >
-            {activeConnectionId === contextMenu.connection.id ? (
-              <>
-                <Plugs size={14} aria-hidden="true" />
-                Disconnect
-              </>
-            ) : (
-              <>
-                <PlugsConnected size={14} aria-hidden="true" />
-                Connect
-              </>
+            {!collapsed && (
+              <ul>
+                {items.map((connection) => (
+                  <ConnectionItem
+                    key={connection.id}
+                    connection={connection}
+                    isConnecting={connectingId === connection.id}
+                    disabled={connectingId !== null}
+                    onConnect={() => onConnect(connection)}
+                    onEdit={() => onEdit(connection)}
+                    onDelete={() => setDeleting(connection)}
+                  />
+                ))}
+              </ul>
             )}
-          </button>
-          <button
-            role="menuitem"
-            onClick={() => handleEdit(contextMenu.connection)}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-surface-0 text-left focus:bg-surface-0 focus:outline-none"
-          >
-            <Pencil size={14} aria-hidden="true" />
-            Edit
-          </button>
-          <div className="h-px bg-border my-1" role="separator" />
-          <button
-            role="menuitem"
-            onClick={() => handleDelete(contextMenu.connection)}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-surface-0 text-left text-red focus:bg-surface-0 focus:outline-none"
-          >
-            <Trash size={14} aria-hidden="true" />
-            Delete
-          </button>
-        </div>
-      )}
+          </section>
+        )
+      })}
+      <ConfirmDialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        title={`Delete ${deleting?.name}?`}
+        confirmLabel="Delete connection"
+        onConfirm={() => deleteConnection(deleting!.id)}
+      >
+        This removes the saved address and API key from this device. The server and its data stay as they are.
+      </ConfirmDialog>
     </div>
   )
 }
 
 interface ConnectionItemProps {
   connection: Connection
-  isActive: boolean
-  isGrouped: boolean
+  isConnecting: boolean
+  disabled: boolean
   onConnect: () => void
   onEdit: () => void
-  onContextMenu: (e: React.MouseEvent) => void
+  onDelete: () => void
 }
 
-function ConnectionItem({
-  connection,
-  isActive,
-  isGrouped,
-  onConnect,
-  onEdit,
-  onContextMenu,
-}: ConnectionItemProps) {
-  const [showActions, setShowActions] = useState(false)
+function ConnectionItem({ connection, isConnecting, disabled, onConnect, onEdit, onDelete }: ConnectionItemProps) {
+  const actions: MenuAction[] = [
+    { label: 'Connect', onSelect: onConnect },
+    { label: 'Edit', onSelect: onEdit },
+    { label: 'Delete', onSelect: onDelete, destructive: true, separated: true },
+  ]
 
   return (
-    <div
-      className={cn(
-        'group flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer',
-        'hover:bg-surface-0 transition-colors',
-        isActive && 'bg-surface-0',
-        isGrouped && 'ml-4'
-      )}
-      onClick={onConnect}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onConnect() }
-      }}
-      onContextMenu={onContextMenu}
-      onMouseEnter={() => setShowActions(true)}
-      onMouseLeave={() => setShowActions(false)}
-      onFocus={() => setShowActions(true)}
-      onBlur={() => setShowActions(false)}
-      role="button"
-      tabIndex={0}
-      aria-label={`${connection.name} (${connection.host}:${connection.port})${isActive ? ' — connected' : ''}`}
-    >
-      {isActive ? (
-        <PlugsConnected
-          size={16}
-          weight="fill"
-          className="text-green shrink-0"
-          aria-hidden="true"
-        />
-      ) : (
-        <div
-          className="w-2.5 h-2.5 rounded-full shrink-0"
-          style={{ backgroundColor: connection.color || '#60a5fa' }}
-          aria-hidden="true"
-        />
-      )}
-
-      <div className="flex-1 min-w-0">
-        <span className="text-sm font-medium truncate block">{connection.name}</span>
-        <span className="text-xs text-overlay-0 truncate block">
-          {connection.host}:{connection.port}
-        </span>
-      </div>
-
-      <div
-        className={cn(
-          'flex items-center gap-1 transition-opacity',
-          showActions ? 'opacity-100' : 'opacity-0'
-        )}
-      >
+    <ContextMenu actions={actions}>
+      <li className="group relative">
         <button
-          onClick={(e) => {
-            e.stopPropagation()
-            onEdit()
-          }}
-          className="p-1 rounded hover:bg-surface-1 text-overlay-0 hover:text-text"
-          aria-label={`Edit ${connection.name}`}
+          type="button"
+          onClick={onConnect}
+          disabled={disabled}
+          aria-busy={isConnecting || undefined}
+          className="focus-inset block w-full rounded-md py-1.5 pl-2 pr-9 text-left transition-colors duration-100 group-hover:bg-surface-1/60"
         >
-          <Pencil size={14} aria-hidden="true" />
+          <span className="block truncate text-[13px] font-medium leading-[18px] text-text">{connection.name}</span>
+          <span className="block truncate font-mono text-[11px] leading-4 text-overlay-0">
+            {formatServerUrl(connection)}
+          </span>
         </button>
-        <button
-          onClick={(e) => {
-            e.stopPropagation()
-            onContextMenu(e)
-          }}
-          className="p-1 rounded hover:bg-surface-1 text-overlay-0 hover:text-text"
-          aria-label={`More actions for ${connection.name}`}
-        >
-          <DotsThree size={14} weight="bold" aria-hidden="true" />
-        </button>
-      </div>
-    </div>
+        <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
+          {isConnecting ? (
+            <span className="flex h-6 w-6 items-center justify-center text-overlay-0">
+              <CircleNotch size={14} className="animate-spin" aria-label="Connecting" />
+            </span>
+          ) : (
+            <MenuButton
+              label={`Actions for ${connection.name}`}
+              actions={actions}
+              className="opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"
+            />
+          )}
+        </div>
+      </li>
+    </ContextMenu>
   )
 }

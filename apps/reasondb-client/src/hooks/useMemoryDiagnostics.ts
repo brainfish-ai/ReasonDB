@@ -2,17 +2,6 @@ import { useEffect, useRef } from 'react'
 import { useTabsStore } from '@/stores/tabsStore'
 import { useQueryStore } from '@/stores/queryStore'
 
-let monacoInstanceCount = 0
-
-export function trackMonacoMount(label: string) {
-  monacoInstanceCount++
-  console.log(`[mem] Monaco MOUNT: ${label} (total: ${monacoInstanceCount})`)
-  return () => {
-    monacoInstanceCount--
-    console.log(`[mem] Monaco UNMOUNT: ${label} (total: ${monacoInstanceCount})`)
-  }
-}
-
 interface MemoryInfo {
   usedJSHeapSize: number
   totalJSHeapSize: number
@@ -41,7 +30,6 @@ export function useMemoryDiagnostics(enabled = import.meta.env.DEV) {
         'Heap Used (MB)': (mem.usedJSHeapSize / 1048576).toFixed(1),
         'Heap Total (MB)': (mem.totalJSHeapSize / 1048576).toFixed(1),
         'Heap Limit (MB)': (mem.jsHeapSizeLimit / 1048576).toFixed(1),
-        'Monaco Instances': monacoInstanceCount,
         'Open Tabs': tabs.length,
         'Query Tabs': tabs.filter(t => t.type === 'query').length,
         'Result Rows': totalRows,

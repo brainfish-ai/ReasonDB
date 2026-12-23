@@ -1,40 +1,83 @@
-import { useRef, useEffect, useCallback, useState, useMemo } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as Monaco from 'monaco-editor'
 import { useHotkeys } from 'react-hotkeys-hook'
-import { Play, FloppyDisk, Clock, CircleNotch, Command, Warning, X } from '@phosphor-icons/react'
-import { updateRqlTables } from '@/lib/rql-language'
-import { useQueryStore } from '@/stores/queryStore'
-import { useConnectionStore } from '@/stores/connectionStore'
-import { useTableStore } from '@/stores/tableStore'
-import { useUiStore } from '@/stores/uiStore'
-import { createClient } from '@/lib/api'
+import { CircleNotch, Warning, X } from '@phosphor-icons/react'
+import { splitRqlStatements, statementAt } from '@reasondb/rql-editor'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
+import { createClientFromConnection } from '@/lib/api'
+import { needsConfirmation } from '@/lib/mutations'
+import { RUN_SHORTCUT } from '@/lib/platform'
+import { describeRqlError, locateRqlError } from '@/lib/rql-errors'
 import { useMonacoEditor } from '@/providers/useMonacoHooks'
+import { useConnectionStore } from '@/stores/connectionStore'
+import { useQueryStore } from '@/stores/queryStore'
+import { useUiStore } from '@/stores/uiStore'
+import { ConfirmMutation } from './ConfirmMutation'
 import { SaveQueryDialog } from './SaveQueryDialog'
+import { useRunStatements } from './useRunStatements'
+
+const VALIDATION_DELAY_MS = 500
+const MARKER_OWNER = 'rql-validation'
 
 interface QueryEditorProps {
-  onExecute?: (query: string) => Promise<void>
   tabId: string
   initialQuery?: string
   onQueryChange?: (query: string) => void
 }
 
-export default function QueryEditor({ onExecute, tabId, initialQuery = '', onQueryChange }: QueryEditorProps) {
-  const { currentQuery, setCurrentQuery, isExecuting, setIsExecuting, setResults, setError, setReasonProgress, addToHistory } = useQueryStore()
-  
-  const query = currentQuery || initialQuery
-  const { activeConnectionId, connections } = useConnectionStore()
-  const { tables } = useTableStore()
-  const { setShowQueryHistory } = useUiStore()
-  
-  const activeConnection = connections.find((c) => c.id === activeConnectionId)
-  const [warningDismissed, setWarningDismissed] = useState(false)
-  const [showSaveDialog, setShowSaveDialog] = useState(false)
+/** The statements covered by the selection, or the one at the cursor. */
+function selectedStatements(editor: Monaco.editor.ICodeEditor): string[] {
+  const model = editor.getModel()
+  const selection = editor.getSelection()
+  if (!model || !selection) return []
+  const statements = splitRqlStatements(model.getValue())
+  if (!selection.isEmpty()) {
+    const start = model.getOffsetAt(selection.getStartPosition())
+    const end = model.getOffsetAt(selection.getEndPosition())
+    const covered = statements.filter((statement) => statement.start < end && statement.end > start)
+    if (covered.length > 0) return covered.map((statement) => statement.text)
+  }
+  const statement = statementAt(statements, model.getOffsetAt(selection.getPosition()))
+  return statement ? [statement.text] : []
+}
 
-  const handleContentChange = useCallback((value: string) => {
-    setCurrentQuery(value)
-    onQueryChange?.(value)
-  }, [setCurrentQuery, onQueryChange])
+function toRange(model: Monaco.editor.ITextModel, start: number, end: number): Monaco.IRange {
+  const from = model.getPositionAt(start)
+  const to = model.getPositionAt(end)
+  return {
+    startLineNumber: from.lineNumber,
+    startColumn: from.column,
+    endLineNumber: to.lineNumber,
+    endColumn: to.column,
+  }
+}
+
+export default function QueryEditor({ tabId, initialQuery = '', onQueryChange }: QueryEditorProps) {
+  const { currentQuery: query, setCurrentQuery, isExecuting } = useQueryStore()
+  const activeConnection = useConnectionStore((state) =>
+    state.connections.find((connection) => connection.id === state.activeConnectionId),
+  )
+  const setShowQueryHistory = useUiStore((state) => state.setShowQueryHistory)
+  const runStatements = useRunStatements()
+
+  const [warningDismissedIn, setWarningDismissedIn] = useState<string | null>(null)
+  const [showSaveDialog, setShowSaveDialog] = useState(false)
+  const [awaitingConfirmation, setAwaitingConfirmation] = useState<string[] | null>(null)
+
+  const handleContentChange = useCallback(
+    (value: string) => {
+      setCurrentQuery(value)
+      onQueryChange?.(value)
+    },
+    [setCurrentQuery, onQueryChange],
+  )
+
+  // The store holds one query. Point it at this tab's text so Save never acts on the previous tab.
+  useLayoutEffect(() => {
+    setCurrentQuery(initialQuery)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabId])
 
   const { containerRef, editor, monaco, isReady } = useMonacoEditor({
     modelId: `query-${tabId}`,
@@ -43,448 +86,157 @@ export default function QueryEditor({ onExecute, tabId, initialQuery = '', onQue
     onContentChange: handleContentChange,
   })
 
-  const showSemicolonWarning = useMemo(() => {
-    if (warningDismissed) return false
-    const text = query.trim()
-    if (!text) return false
-    const segments = text.split(';').map((s) => s.trim()).filter((s) => s.length > 0)
-    if (segments.length > 1) return false
-    const selectCount = (text.match(/\bSELECT\b/gi) || []).length
-    return selectCount > 1
-  }, [query, warningDismissed])
+  const runsTogether = useMemo(() => splitRqlStatements(query).some((statement) => statement.runsTogether), [query])
 
+  const handleRun = () => {
+    if (!editor || isExecuting) return
+    const statements = selectedStatements(editor)
+    if (statements.some(needsConfirmation)) setAwaitingConfirmation(statements)
+    else void runStatements(statements)
+  }
+
+  const handleRunRef = useRef(handleRun)
   useEffect(() => {
-    setWarningDismissed(false)
-  }, [query])
+    handleRunRef.current = handleRun
+  })
 
-  useEffect(() => {
-    if (tables.length === 0) return
-    
-    const defaultColumns = [
-      { name: 'id', type: 'uuid' },
-      { name: 'title', type: 'text' },
-      { name: 'content', type: 'text' },
-      { name: 'total_nodes', type: 'integer' },
-      { name: 'tags', type: 'text[]' },
-      { name: 'metadata', type: 'jsonb' },
-      { name: 'created_at', type: 'timestamp' },
-      { name: 'updated_at', type: 'timestamp' },
-    ]
-    
-    const tableSchemas = tables.map((table) => ({
-      id: table.id,
-      name: table.name,
-      fields: defaultColumns,
-    }))
-    
-    updateRqlTables(tableSchemas)
-  }, [tables])
-
-  // Register execute action once editor is ready
-  const executeRef = useRef<() => void>(() => {})
   useEffect(() => {
     if (!editor || !monaco) return
-
     const action = editor.addAction({
       id: 'execute-query',
-      label: 'Execute Query at Cursor',
+      label: 'Run Statement at Cursor',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
-      run: () => executeRef.current(),
+      run: () => handleRunRef.current(),
     })
-
     return () => action.dispose()
   }, [editor, monaco])
 
-  interface QuerySegment { query: string; start: number; end: number; hitStart: number; hitEnd: number }
+  useHotkeys('mod+enter', () => handleRunRef.current(), { preventDefault: true })
 
-  const getQuerySegments = useCallback((fullText: string): QuerySegment[] => {
-    const raw: { query: string; start: number; end: number }[] = []
-
-    if (fullText.includes(';')) {
-      let pos = 0
-      for (const part of fullText.split(';')) {
-        const trimmed = part.trim()
-        if (trimmed.length > 0) {
-          const trimStart = pos + (part.length - part.trimStart().length)
-          raw.push({ query: trimmed, start: trimStart, end: trimStart + trimmed.length })
-        }
-        pos += part.length + 1
-      }
-    } else {
-      const kwStart = /^\s*(SELECT|EXPLAIN)\b/i
-      const lines = fullText.split('\n')
-      let curStart = -1
-      let curEnd = 0
-      let lineOff = 0
-
-      const flush = () => {
-        if (curStart < 0) return
-        const slice = fullText.substring(curStart, curEnd)
-        const trimmed = slice.trim()
-        if (trimmed.length > 0) {
-          const leadWs = slice.length - slice.trimStart().length
-          const tStart = curStart + leadWs
-          raw.push({ query: trimmed, start: tStart, end: tStart + trimmed.length })
-        }
-      }
-
-      for (const line of lines) {
-        if (kwStart.test(line) && curStart >= 0) {
-          flush()
-          curStart = lineOff
-        }
-        if (curStart < 0 && line.trim().length > 0) curStart = lineOff
-        curEnd = lineOff + line.length
-        lineOff += line.length + 1
-      }
-      flush()
-    }
-
-    if (raw.length === 0) return []
-
-    const segments: QuerySegment[] = raw.map((r, i) => {
-      const hitStart = i === 0 ? 0 : Math.ceil((raw[i - 1].end + r.start) / 2)
-      const hitEnd = i === raw.length - 1 ? fullText.length : Math.floor((r.end + raw[i + 1].start) / 2)
-      return { ...r, hitStart, hitEnd }
-    })
-
-    return segments
-  }, [])
-
-  const splitQueries = useCallback((text: string): string[] => {
-    return getQuerySegments(text).map((s) => s.query)
-  }, [getQuerySegments])
-
-  const getQueryAtCursor = useCallback((): string | null => {
-    if (!editor) return null
-    const model = editor.getModel()
-    if (!model) return null
-    const position = editor.getPosition()
-    if (!position) return null
-
-    const fullText = model.getValue()
-    const cursorOffset = model.getOffsetAt(position)
-    const segments = getQuerySegments(fullText)
-
-    for (const seg of segments) {
-      if (cursorOffset >= seg.hitStart && cursorOffset <= seg.hitEnd) {
-        return seg.query
-      }
-    }
-    return segments.length > 0 ? segments[0].query : null
-  }, [editor, getQuerySegments])
-
-  const executeQueries = useCallback(async (queries: string[]) => {
-    if (queries.length === 0 || isExecuting || !activeConnectionId || !activeConnection) return
-
-    setIsExecuting(true)
-    setError(null)
-    setResults([])
-
-    try {
-      if (onExecute) {
-        await onExecute(queries.join(';\n'))
-      } else {
-        const client = createClient({
-          host: activeConnection.host,
-          port: activeConnection.port,
-          apiKey: activeConnection.apiKey,
-          useSsl: activeConnection.ssl,
-        })
-
-        const allResults: import('@/stores/queryStore').QueryResult[] = []
-
-        for (let i = 0; i < queries.length; i++) {
-          const singleQuery = queries[i]
-          const startTime = Date.now()
-          const isReasonQuery = /\bREASON\b/i.test(singleQuery)
-
-          try {
-            let result
-            if (isReasonQuery) {
-              setReasonProgress(null)
-              result = await client.executeQueryStream(singleQuery, (progress) => {
-                setReasonProgress(progress)
-              })
-            } else {
-              result = await client.executeQuery(singleQuery)
-            }
-
-            const executionTime = Date.now() - startTime
-
-            allResults.push({
-              columns: result.columns || [],
-              rows: result.rows || [],
-              rowCount: result.rowCount || result.rows?.length || 0,
-              executionTime,
-              traceId: result.traceId,
-            })
-
-            addToHistory({
-              query: singleQuery,
-              connectionId: activeConnectionId,
-              executedAt: new Date().toISOString(),
-              executionTime,
-              rowCount: result.rowCount || result.rows?.length || 0,
-            })
-          } catch (err) {
-            const executionTime = Date.now() - startTime
-            const errorMessage = err instanceof Error ? err.message : 'Query execution failed'
-            const label = queries.length > 1 ? `Query ${i + 1} failed: ${errorMessage}` : errorMessage
-
-            setError(label)
-
-            addToHistory({
-              query: singleQuery,
-              connectionId: activeConnectionId,
-              executedAt: new Date().toISOString(),
-              executionTime,
-              rowCount: 0,
-              error: errorMessage,
-            })
-
-            if (allResults.length > 0) {
-              setResults(allResults)
-            }
-            return
-          }
-        }
-
-        setResults(allResults)
-      }
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Query execution failed'
-      setError(errorMessage)
-    } finally {
-      setIsExecuting(false)
-      setReasonProgress(null)
-    }
-  }, [isExecuting, activeConnectionId, activeConnection, onExecute, setIsExecuting, setError, setResults, setReasonProgress, addToHistory])
-
-  const handleExecute = useCallback(() => {
-    const cursorQuery = getQueryAtCursor()
-    if (cursorQuery) {
-      executeQueries([cursorQuery])
-    } else {
-      const all = splitQueries(query.trim())
-      if (all.length > 0) executeQueries(all)
-    }
-  }, [getQueryAtCursor, executeQueries, splitQueries, query])
-
-  // Keep executeRef in sync for the Monaco action callback
-  executeRef.current = handleExecute
-
-  useHotkeys('mod+enter', () => handleExecute(), {
-    enableOnFormTags: true,
-    preventDefault: true,
-  })
-
-  // Statement highlight decorations
-  // Use createDecorationsCollection (Monaco 0.34+) instead of the deprecated
-  // deltaDecorations — the old API can re-enter its own view-event cycle and
-  // throw "Invoking deltaDecorations recursively could lead to leaking decorations".
-  const decorationCollectionRef = useRef<Monaco.editor.IEditorDecorationsCollection | null>(null)
+  // Marks the statement that Run would send.
   useEffect(() => {
-    if (!editor || !monaco) return
-
-    if (!decorationCollectionRef.current) {
-      decorationCollectionRef.current = editor.createDecorationsCollection([])
-    }
-    const collection = decorationCollectionRef.current
-
-    const updateDecoration = () => {
+    if (!editor) return
+    // The older deltaDecorations can re-enter its own view event and throw.
+    const decorations = editor.createDecorationsCollection([])
+    const update = () => {
       const model = editor.getModel()
       const position = editor.getPosition()
-      if (!model || !position) {
-        collection.clear()
-        return
-      }
-
-      const fullText = model.getValue()
-      const cursorOffset = model.getOffsetAt(position)
-      const segments = getQuerySegments(fullText)
-
-      let rangeToHighlight: Monaco.Range | null = null
-      for (const seg of segments) {
-        if (cursorOffset >= seg.hitStart && cursorOffset <= seg.hitEnd) {
-          const startPos = model.getPositionAt(seg.start)
-          const endPos = model.getPositionAt(seg.end)
-          rangeToHighlight = new monaco.Range(
-            startPos.lineNumber, startPos.column,
-            endPos.lineNumber, endPos.column,
-          )
-          break
-        }
-      }
-
-      if (rangeToHighlight) {
-        collection.set([{
-          range: rangeToHighlight,
-          options: { isWholeLine: true, className: 'active-statement-highlight' },
-        }])
-      } else {
-        collection.clear()
-      }
+      const statement =
+        model && position && statementAt(splitRqlStatements(model.getValue()), model.getOffsetAt(position))
+      decorations.set(
+        model && statement
+          ? [
+              {
+                range: toRange(model, statement.start, statement.end),
+                options: { isWholeLine: true, className: 'active-statement-highlight' },
+              },
+            ]
+          : [],
+      )
     }
-
-    updateDecoration()
-    const d1 = editor.onDidChangeCursorPosition(updateDecoration)
-    const d2 = editor.onDidChangeModelContent(updateDecoration)
+    update()
+    const subscriptions = [editor.onDidChangeCursorPosition(update), editor.onDidChangeModel(update)]
     return () => {
-      d1.dispose()
-      d2.dispose()
-      collection.clear()
+      for (const subscription of subscriptions) subscription.dispose()
+      decorations.clear()
     }
-  }, [editor, monaco, getQuerySegments])
+  }, [editor])
 
-  // Real-time syntax validation
+  // The server's own parser checks the text, so the editor can never disagree with it.
   useEffect(() => {
-    if (!activeConnection || !editor || !monaco) return
+    const model = editor?.getModel()
+    if (!activeConnection || !model || !monaco) return
+    let cancelled = false
 
-    const timer = setTimeout(() => {
-      const model = editor.getModel()
-      if (!model) return
-      const text = model.getValue().trim()
+    const statements = splitRqlStatements(model.getValue())
+    if (statements.length === 0) {
+      monaco.editor.setModelMarkers(model, MARKER_OWNER, [])
+      return
+    }
 
-      if (!text) {
-        monaco.editor.setModelMarkers(model, 'rql-validation', [])
-        return
+    const timer = setTimeout(async () => {
+      try {
+        const results = await createClientFromConnection(activeConnection).validateQueries(
+          statements.map((statement) => statement.text),
+        )
+        if (cancelled || model.isDisposed()) return
+        monaco.editor.setModelMarkers(
+          model,
+          MARKER_OWNER,
+          results.flatMap((result) => {
+            const statement = statements[result.index]
+            if (result.valid || !statement) return []
+            const message = result.error ?? 'Invalid query'
+            const { start, end } = locateRqlError(statement.text, message)
+            return {
+              severity: monaco.MarkerSeverity.Error,
+              message: describeRqlError(message),
+              ...toRange(model, statement.start + start, statement.start + end),
+            }
+          }),
+        )
+      } catch {
+        // Offline or rate limited. The markers stay as they were, and Run reports the real error.
       }
+    }, VALIDATION_DELAY_MS)
 
-      const segments = getQuerySegments(text)
-      if (segments.length === 0) return
-
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
-
-      client.validateQueries(segments.map((s) => s.query)).then((results) => {
-        const currentModel = editor.getModel()
-        if (!currentModel) return
-
-        const fullText = currentModel.getValue()
-        const markers: Monaco.editor.IMarkerData[] = []
-        const fullSegments = getQuerySegments(fullText)
-
-        for (const r of results) {
-          if (r.valid) continue
-          const seg = fullSegments[r.index]
-          if (!seg) continue
-
-          const startPos = currentModel.getPositionAt(seg.start)
-          const endPos = currentModel.getPositionAt(seg.end)
-
-          markers.push({
-            severity: monaco.MarkerSeverity.Error,
-            message: r.error ?? 'Invalid query syntax',
-            startLineNumber: startPos.lineNumber + (r.line ? r.line - 1 : 0),
-            startColumn: r.line === 1 && r.column ? startPos.column + r.column - 1 : r.column ?? startPos.column,
-            endLineNumber: endPos.lineNumber,
-            endColumn: endPos.column,
-          })
-        }
-
-        monaco.editor.setModelMarkers(currentModel, 'rql-validation', markers)
-      }).catch(() => {})
-    }, 500)
-
-    return () => clearTimeout(timer)
-  }, [query, activeConnection, editor, monaco, getQuerySegments])
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [query, tabId, activeConnection, editor, monaco])
 
   return (
-    <div className="flex flex-col h-full bg-base">
-      {/* Toolbar */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-mantle">
-        <div className="flex items-center gap-3">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={handleExecute}
-            disabled={isExecuting || !activeConnectionId || !query.trim()}
-            className="gap-2 pr-3"
-            title="Run statement at cursor (⌘+Enter)"
-          >
-            {isExecuting ? (
-              <CircleNotch size={16} className="animate-spin" />
-            ) : (
-              <Play size={16} weight="fill" />
-            )}
-            Run
-          </Button>
-
-          <div className="h-4 w-px bg-border" />
-          
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!query.trim()}
-            className="gap-2"
-            title="Save query"
-            onClick={() => setShowSaveDialog(true)}
-          >
-            <FloppyDisk size={16} />
-            Save
-          </Button>
-          
-          <Button
-            size="sm"
-            variant="ghost"
-            className="gap-2"
-            title="View query history"
-            onClick={() => setShowQueryHistory(true)}
-          >
-            <Clock size={16} />
-            History
-          </Button>
-        </div>
-
-        <div className="flex items-center gap-3 text-xs">
-          <div className="hidden sm:flex items-center gap-1 text-overlay-0">
-            <Command size={12} />
-            <span>+ Enter to run</span>
-          </div>
-          
-          {activeConnection ? (
-            <span className="flex items-center gap-1.5 text-subtext-0">
-              <span className="w-2 h-2 rounded-full bg-green animate-pulse" />
-              {activeConnection.name}
-            </span>
-          ) : (
-            <span className="text-overlay-0">Not connected</span>
-          )}
-        </div>
+    <div className="flex h-full flex-col bg-base">
+      <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-3">
+        <Button
+          size="sm"
+          onClick={handleRun}
+          disabled={!activeConnection || !query.trim()}
+          loading={isExecuting}
+          title="Run the statement at the cursor, or every selected statement"
+          className="mr-1"
+        >
+          Run <kbd className="font-sans text-[11px] font-normal">{RUN_SHORTCUT}</kbd>
+        </Button>
+        <Button size="sm" variant="ghost" disabled={!query.trim()} onClick={() => setShowSaveDialog(true)}>
+          Save
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setShowQueryHistory(true)}>
+          History
+        </Button>
       </div>
 
-      {/* Semicolon warning */}
-      {showSemicolonWarning && (
-        <div className="flex items-center gap-2 px-3 py-1.5 bg-yellow/10 border-b border-yellow/30 text-yellow">
-          <Warning size={14} weight="fill" className="shrink-0" />
-          <span className="text-xs">
-            It looks like you have multiple queries. Separate them with <code className="px-1 py-0.5 bg-yellow/10 rounded font-mono">;</code> to run them individually.
+      {runsTogether && warningDismissedIn !== tabId && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-border py-1 pl-4 pr-3 text-xs leading-5 text-subtext-0" role="status">
+          <Warning size={14} className="shrink-0 text-decision" aria-hidden="true" />
+          <span className="flex-1">
+            Two statements share a line. Put <code className="font-mono text-text">;</code> between them, or start each on
+            its own line.
           </span>
-          <button
-            onClick={() => setWarningDismissed(true)}
-            className="ml-auto shrink-0 p-0.5 rounded hover:bg-yellow/20 transition-colors"
-            aria-label="Dismiss warning"
-          >
-            <X size={12} weight="bold" />
-          </button>
+          <IconButton size="sm" label="Dismiss" onClick={() => setWarningDismissedIn(tabId)}>
+            <X size={12} aria-hidden="true" />
+          </IconButton>
         </div>
       )}
 
-      {/* Editor container - the singleton Monaco editor attaches here */}
-      <div ref={containerRef} className="flex-1 min-h-0">
+      <div ref={containerRef} className="min-h-0 flex-1">
         {!isReady && (
-          <div className="flex items-center justify-center h-full text-subtext-0">
-            <CircleNotch size={24} className="animate-spin" />
+          <div className="flex h-full items-center justify-center text-overlay-0">
+            <CircleNotch size={18} className="animate-spin" aria-label="Loading editor" />
           </div>
         )}
       </div>
 
       <SaveQueryDialog open={showSaveDialog} onOpenChange={setShowSaveDialog} />
+      {awaitingConfirmation && activeConnection && (
+        <ConfirmMutation
+          statements={awaitingConfirmation}
+          connection={activeConnection}
+          onClose={() => setAwaitingConfirmation(null)}
+          onConfirm={() => void runStatements(awaitingConfirmation)}
+        />
+      )}
     </div>
   )
 }

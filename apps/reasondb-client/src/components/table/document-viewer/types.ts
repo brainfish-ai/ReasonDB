@@ -16,8 +16,5 @@ export interface DocumentViewerProps {
   tableId: string
 }
 
-// Callback for loading document content
-export type LoadContentCallback = (documentId: string, documentTitle: string) => void
-
 // Re-export Document type
 export type { Document }

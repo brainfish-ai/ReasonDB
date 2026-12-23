@@ -1,25 +1,28 @@
-import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react'
+import { useEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import { Panel, Group, Separator } from 'react-resizable-panels'
 import {
   Plus,
   X,
   Table as TableIcon,
-  Code,
-  FileCode,
+  GearSix,
+  TerminalWindow,
   CircleNotch,
 } from '@phosphor-icons/react'
 import { cn } from '@/lib/utils'
 import { WelcomeScreen } from '@/components/common/WelcomeScreen'
+import { WorkspaceStart } from '@/components/common/WorkspaceStart'
 import { QueryResults } from '@/components/query/QueryResults'
 import { QueryHistory } from '@/components/query/QueryHistory'
 import { SavedQueries } from '@/components/query/SavedQueries'
 import { SidePanel } from '@/components/ui/SidePanel'
-import { JsonViewer } from '@/components/shared/JsonViewer'
+import { IconButton } from '@/components/ui/IconButton'
+import { ContextMenu, type MenuAction } from '@/components/ui/Menu'
+import { useMonaco } from '@/providers/useMonacoHooks'
 import { useQueryStore } from '@/stores/queryStore'
 import { useTableStore } from '@/stores/tableStore'
 import { useUiStore } from '@/stores/uiStore'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { useTabsStore } from '@/stores/tabsStore'
+import { useTabsStore, type Tab } from '@/stores/tabsStore'
 
 const QueryEditor = lazy(() => import('@/components/query/QueryEditor'))
 const DocumentViewer = lazy(() =>
@@ -31,31 +34,26 @@ const AgentSettings = lazy(() =>
 
 function LazyFallback() {
   return (
-    <div className="flex items-center justify-center h-full text-subtext-0">
-      <CircleNotch size={24} className="animate-spin" />
+    <div className="flex items-center justify-center h-full text-overlay-0">
+      <CircleNotch size={18} className="animate-spin" />
     </div>
   )
 }
 
-interface TabContextMenu {
-  tabId: string
-  x: number
-  y: number
+const TAB_ICON: Record<Tab['type'], typeof TableIcon> = {
+  table: TableIcon,
+  query: TerminalWindow,
+  settings: GearSix,
+}
+
+function nextQueryTitle(tabs: Tab[]): string {
+  const taken = tabs.map((tab) => Number(/^Query (\d+)$/.exec(tab.title)?.[1] ?? 0))
+  return `Query ${Math.max(0, ...taken) + 1}`
 }
 
 export function MainPanel() {
-  const [resultView, setResultView] = useState<'table' | 'json'>('table')
-  const [tabContextMenu, setTabContextMenu] = useState<TabContextMenu | null>(null)
-  const { results, activeResultIndex } = useQueryStore()
-  const activeResult = results.length > 0 ? (results[activeResultIndex] ?? results[0]) : null
-  const totalStats = results.length > 0
-    ? {
-        rowCount: results.reduce((sum, r) => sum + r.rowCount, 0),
-        executionTime: results.reduce((sum, r) => sum + r.executionTime, 0),
-      }
-    : null
   const { selectedTableId, tables, selectTable } = useTableStore()
-  const { openConnectionForm, showQueryHistory, showSavedQueries, setShowQueryHistory, setShowSavedQueries } = useUiStore()
+  const { showQueryHistory, showSavedQueries, setShowQueryHistory, setShowSavedQueries } = useUiStore()
   const { activeConnectionId, connections, setActiveConnection } = useConnectionStore()
   const { tabs: allTabs, activeTabId, addTab, closeTab: closeTabStore, closeOtherTabs, closeTabsToRight, closeTabsToLeft, setActiveTab } = useTabsStore()
   const { setCurrentQuery } = useQueryStore()
@@ -66,7 +64,7 @@ export function MainPanel() {
 
   const addNewTab = () => {
     addTab({
-      title: `Query ${tabs.length + 1}`,
+      title: nextQueryTitle(tabs),
       type: 'query',
       query: '',
       connectionId: activeConnectionId ?? undefined,
@@ -91,16 +89,17 @@ export function MainPanel() {
     })
   }
 
-  const handleTabContextMenu = (e: React.MouseEvent, tabId: string) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setTabContextMenu({ tabId, x: e.clientX, y: e.clientY })
-  }
-
-  const closeTabContextMenu = () => setTabContextMenu(null)
-
-  const contextMenuTab = tabContextMenu ? tabs.find((t) => t.id === tabContextMenu.tabId) : null
-  const contextMenuTabIndex = contextMenuTab ? tabs.indexOf(contextMenuTab) : -1
+  const tabActions = (tab: Tab, index: number): MenuAction[] => [
+    { label: 'Close', onSelect: () => closeTabStore(tab.id) },
+    { label: 'Close others', onSelect: () => closeOtherTabs(tab.id), disabled: tabs.length <= 1 },
+    {
+      label: 'Close to the right',
+      onSelect: () => closeTabsToRight(tab.id),
+      disabled: index >= tabs.length - 1,
+      separated: true,
+    },
+    { label: 'Close to the left', onSelect: () => closeTabsToLeft(tab.id), disabled: index <= 0 },
+  ]
 
   useEffect(() => {
     if (selectedTableId) {
@@ -109,23 +108,8 @@ export function MainPanel() {
     }
   }, [selectedTableId])
 
-  useEffect(() => {
-    if (!tabContextMenu) return
-    const handler = () => closeTabContextMenu()
-    window.addEventListener('click', handler)
-    window.addEventListener('contextmenu', handler)
-    return () => {
-      window.removeEventListener('click', handler)
-      window.removeEventListener('contextmenu', handler)
-    }
-  }, [tabContextMenu])
-
-  const handleCloseTab = (id: string, e: React.MouseEvent | React.KeyboardEvent) => {
-    e.stopPropagation()
-    closeTabStore(id)
-  }
-  
   const { updateTabQuery } = useTabsStore()
+  const { updateModelContent } = useMonaco()
   
   const handleQueryChange = useCallback((query: string) => {
     if (activeTabId) {
@@ -133,23 +117,28 @@ export function MainPanel() {
     }
   }, [activeTabId, updateTabQuery])
 
-  const handleSelectQueryFromPanel = useCallback((query: string) => {
-    const queryTab = tabs.find((t) => t.id === activeTabId && t.type === 'query')
-    if (queryTab) {
-      setCurrentQuery(query)
-      updateTabQuery(queryTab.id, query)
-    } else {
-      const existingQueryTab = tabs.find((t) => t.type === 'query')
-      if (existingQueryTab) {
-        setActiveTab(existingQueryTab.id)
-        setCurrentQuery(query)
-        updateTabQuery(existingQueryTab.id, query)
-      } else {
-        addTab({ title: `Query ${tabs.length + 1}`, type: 'query', query })
-        setCurrentQuery(query)
-      }
+  /** Open a saved or recent query in the current query tab, or a new one. */
+  const handleOpenQuery = useCallback((query: string) => {
+    setShowQueryHistory(false)
+    setShowSavedQueries(false)
+
+    const queryTabs = tabs.filter((t) => t.type === 'query')
+    const target = queryTabs.find((t) => t.id === activeTabId) ?? queryTabs[0]
+    if (!target) {
+      addTab({
+        title: nextQueryTitle(tabs),
+        type: 'query',
+        query,
+        connectionId: activeConnectionId ?? undefined,
+      })
+      return
     }
-  }, [tabs, activeTabId, addTab, setActiveTab, setCurrentQuery, updateTabQuery])
+
+    updateTabQuery(target.id, query)
+    updateModelContent(`query-${target.id}`, query)
+    setCurrentQuery(query)
+    setActiveTab(target.id)
+  }, [tabs, activeTabId, activeConnectionId, addTab, setActiveTab, setCurrentQuery, updateTabQuery, updateModelContent, setShowQueryHistory, setShowSavedQueries])
 
   const handleTabKeyDown = (e: React.KeyboardEvent) => {
     const currentIndex = tabs.findIndex((t) => t.id === activeTabId)
@@ -183,124 +172,87 @@ export function MainPanel() {
     }
   }, [activeConnectionId, activeConnection, setActiveConnection])
 
+  // The stored active tab can belong to another connection. Fall back to this one's last tab.
+  const lastTabId = tabs[tabs.length - 1]?.id
+  const needsFallbackTab = !activeTab && lastTabId !== undefined
+  useEffect(() => {
+    if (needsFallbackTab) setActiveTab(lastTabId)
+  }, [needsFallbackTab, lastTabId, setActiveTab])
+
   if (!activeConnectionId || !activeConnection) {
-    return <WelcomeScreen onNewConnection={openConnectionForm} />
+    return <WelcomeScreen />
   }
 
   return (
     <div className="relative h-full flex flex-col bg-base">
       {/* Tab bar */}
-      <div className="flex items-center bg-mantle border-b border-border min-h-[40px]">
+      <div className="flex h-9 shrink-0 items-stretch border-b border-border bg-mantle">
         <div
           ref={tabListRef}
           role="tablist"
           aria-label="Open tabs"
-          className="flex-1 flex items-center overflow-x-auto scrollbar-none"
+          className="scrollbar-none flex min-w-0 items-stretch overflow-x-auto"
           onKeyDown={handleTabKeyDown}
         >
-          {tabs.map((tab) => {
+          {tabs.map((tab, index) => {
             const isActive = activeTabId === tab.id
+            const TabIcon = TAB_ICON[tab.type]
             return (
-              <button
-                key={tab.id}
-                role="tab"
-                id={`tab-${tab.id}`}
-                aria-selected={isActive}
-                aria-controls={`tabpanel-${tab.id}`}
-                tabIndex={isActive ? 0 : -1}
-                onClick={() => setActiveTab(tab.id)}
-                onContextMenu={(e) => handleTabContextMenu(e, tab.id)}
-                className={cn(
-                  'group relative flex items-center h-[40px] px-3 text-sm cursor-pointer select-none',
-                  'transition-colors duration-150',
-                  isActive
-                    ? 'bg-base text-text'
-                    : 'text-subtext-0 hover:text-text hover:bg-surface-0/50'
-                )}
-              >
-                {isActive && (
-                  <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-mauve" aria-hidden="true" />
-                )}
-                
-                {tab.type === 'table' ? (
-                  <TableIcon 
-                    size={14} 
-                    weight={isActive ? 'fill' : 'regular'} 
-                    className={cn('shrink-0 mr-2', isActive ? 'text-green' : 'text-overlay-0')} 
-                    aria-hidden="true"
-                  />
-                ) : tab.type === 'settings' ? (
-                  <Code 
-                    size={14} 
-                    weight={isActive ? 'fill' : 'regular'} 
-                    className={cn('shrink-0 mr-2', isActive ? 'text-peach' : 'text-overlay-0')} 
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <FileCode 
-                    size={14} 
-                    weight={isActive ? 'fill' : 'regular'} 
-                    className={cn('shrink-0 mr-2', isActive ? 'text-mauve' : 'text-overlay-0')} 
-                    aria-hidden="true"
-                  />
-                )}
-                <span className="truncate max-w-[120px]">{tab.title}</span>
-                
-                <span
-                  role="button"
-                  tabIndex={0}
-                  onClick={(e) => handleCloseTab(tab.id, e)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') handleCloseTab(tab.id, e)
-                  }}
+              <ContextMenu key={tab.id} actions={tabActions(tab, index)}>
+                <div
+                  role="presentation"
                   className={cn(
-                    'ml-2 p-1 rounded-sm transition-all inline-flex items-center justify-center',
-                    'hover:bg-surface-1 active:bg-surface-2',
-                    isActive 
-                      ? 'text-overlay-1 hover:text-text' 
-                      : 'text-transparent group-hover:text-overlay-0 hover:text-text!'
+                    'group relative -mb-px flex shrink-0 items-center border-b border-r border-border',
+                    isActive ? 'border-b-base bg-base' : 'hover:bg-surface-0',
                   )}
-                  aria-label={`Close ${tab.title}`}
                 >
-                  <X size={12} weight="bold" aria-hidden="true" />
-                </span>
-              </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`tab-${tab.id}`}
+                    aria-selected={isActive}
+                    aria-controls={`tabpanel-${tab.id}`}
+                    tabIndex={isActive ? 0 : -1}
+                    title={tab.title}
+                    onClick={() => setActiveTab(tab.id)}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) closeTabStore(tab.id)
+                    }}
+                    className={cn(
+                      'focus-inset flex h-full items-center gap-2 pl-3 pr-8 text-[13px] transition-colors duration-100',
+                      isActive ? 'text-text' : 'text-overlay-0 group-hover:text-subtext-0',
+                    )}
+                  >
+                    <TabIcon size={14} className="shrink-0 text-overlay-0" aria-hidden="true" />
+                    <span className="max-w-[200px] truncate">{tab.title}</span>
+                  </button>
+                  <IconButton
+                    label={`Close ${tab.title}`}
+                    size="sm"
+                    tabIndex={isActive ? 0 : -1}
+                    onClick={() => closeTabStore(tab.id)}
+                    className={cn(
+                      'absolute right-1.5 top-1/2 h-5 w-5 -translate-y-1/2',
+                      !isActive && 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100',
+                    )}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </IconButton>
+                </div>
+              </ContextMenu>
             )
           })}
         </div>
-        
-        <button
-          onClick={addNewTab}
-          className={cn(
-            'flex items-center justify-center w-[40px] h-[40px]',
-            'text-overlay-0 hover:text-text hover:bg-surface-0/50',
-            'transition-colors'
-          )}
-          aria-label="New query tab"
-        >
-          <Plus size={16} weight="bold" aria-hidden="true" />
-        </button>
+
+        <IconButton label="New query" onClick={addNewTab} className="mx-1 self-center">
+          <Plus size={14} aria-hidden="true" />
+        </IconButton>
       </div>
 
       {/* Tab panel content */}
       {tabs.length === 0 ? (
-        <div className="flex-1 flex flex-col items-center justify-center bg-base text-center p-8">
-          <FileCode size={48} weight="duotone" className="text-overlay-0 mb-4" aria-hidden="true" />
-          <h3 className="text-lg font-medium text-text mb-2">No Tabs Open</h3>
-          <p className="text-sm text-subtext-0 mb-6 max-w-sm">
-            Select a table from the sidebar or create a new query tab to get started
-          </p>
-          <button
-            onClick={addNewTab}
-            className={cn(
-              'flex items-center gap-2 px-4 py-2 rounded-lg',
-              'bg-surface-0 border border-border text-subtext-0 font-medium',
-              'hover:bg-surface-1 hover:text-text hover:border-overlay-0 transition-colors'
-            )}
-          >
-            <Plus size={16} aria-hidden="true" />
-            New Query
-          </button>
+        <div className="min-h-0 flex-1">
+          <WorkspaceStart onOpenQuery={handleOpenQuery} onNewQuery={addNewTab} />
         </div>
       ) : activeTab?.type === 'settings' ? (
         <div
@@ -332,7 +284,7 @@ export function MainPanel() {
           className="flex-1 min-h-0"
         >
           <Group orientation="vertical" className="h-full">
-            <Panel defaultSize={55} minSize={20}>
+            <Panel defaultSize="38%" minSize={96}>
               <Suspense fallback={<LazyFallback />}>
                 <QueryEditor 
                   tabId={activeTabId || 'default'}
@@ -342,131 +294,12 @@ export function MainPanel() {
               </Suspense>
             </Panel>
 
-            <Separator className="h-1 bg-border hover:bg-primary/50 transition-colors cursor-row-resize" />
+            <Separator className="relative h-px cursor-row-resize bg-border transition-colors duration-100 before:absolute before:inset-x-0 before:-inset-y-1 before:z-10 before:content-[''] hover:bg-primary" />
 
-            <Panel defaultSize={45} minSize={15}>
-              <div className="h-full flex flex-col">
-                <div className="flex items-center justify-between px-3 py-1.5 bg-surface-0/30 border-b border-border">
-                  <div className="flex items-center gap-4">
-                    <span className="text-sm text-text font-medium">Results</span>
-                    {totalStats && (
-                      <span className="text-xs text-overlay-0">
-                        {totalStats.rowCount} rows · {totalStats.executionTime}ms
-                        {results.length > 1 && ` · ${results.length} queries`}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1" role="group" aria-label="Result view mode">
-                    <button
-                      onClick={() => setResultView('table')}
-                      className={cn(
-                        'p-1.5 rounded transition-colors',
-                        resultView === 'table'
-                          ? 'bg-surface-1 text-text'
-                          : 'text-overlay-0 hover:text-text hover:bg-surface-0'
-                      )}
-                      aria-label="Table view"
-                      aria-pressed={resultView === 'table'}
-                    >
-                      <TableIcon size={16} weight="bold" aria-hidden="true" />
-                    </button>
-                    <button
-                      onClick={() => setResultView('json')}
-                      className={cn(
-                        'p-1.5 rounded transition-colors',
-                        resultView === 'json'
-                          ? 'bg-surface-1 text-text'
-                          : 'text-overlay-0 hover:text-text hover:bg-surface-0'
-                      )}
-                      aria-label="JSON view"
-                      aria-pressed={resultView === 'json'}
-                    >
-                      <Code size={16} weight="bold" aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex-1 min-h-0">
-                  {resultView === 'table' && <QueryResults />}
-                  {resultView === 'json' && (
-                    <JsonViewer
-                      data={activeResult?.rows}
-                      emptyMessage="Run a query to see results"
-                    />
-                  )}
-                </div>
-              </div>
+            <Panel defaultSize="62%" minSize={120}>
+              <QueryResults />
             </Panel>
           </Group>
-        </div>
-      )}
-
-      {/* Tab right-click context menu */}
-      {tabContextMenu && contextMenuTab && (
-        <div
-          role="menu"
-          aria-label="Tab options"
-          style={{ top: tabContextMenu.y, left: tabContextMenu.x }}
-          className={cn(
-            'fixed z-50 min-w-[180px] py-1 rounded-lg shadow-xl',
-            'bg-mantle border border-border text-sm',
-            'focus:outline-none'
-          )}
-          onClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
-        >
-          <button
-            role="menuitem"
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-subtext-1 hover:bg-surface-0 hover:text-text transition-colors"
-            onClick={() => {
-              closeTabStore(tabContextMenu.tabId)
-              closeTabContextMenu()
-            }}
-          >
-            <X size={13} weight="bold" className="text-overlay-1" aria-hidden="true" />
-            Close Tab
-          </button>
-
-          <button
-            role="menuitem"
-            disabled={tabs.length <= 1}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-subtext-1 hover:bg-surface-0 hover:text-text transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            onClick={() => {
-              closeOtherTabs(tabContextMenu.tabId)
-              closeTabContextMenu()
-            }}
-          >
-            <X size={13} weight="bold" className="text-overlay-1" aria-hidden="true" />
-            Close Other Tabs
-          </button>
-
-          <div className="my-1 border-t border-border" role="separator" />
-
-          <button
-            role="menuitem"
-            disabled={contextMenuTabIndex >= tabs.length - 1}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-subtext-1 hover:bg-surface-0 hover:text-text transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            onClick={() => {
-              closeTabsToRight(tabContextMenu.tabId)
-              closeTabContextMenu()
-            }}
-          >
-            <X size={13} weight="bold" className="text-overlay-1" aria-hidden="true" />
-            Close Tabs to the Right
-          </button>
-
-          <button
-            role="menuitem"
-            disabled={contextMenuTabIndex <= 0}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-subtext-1 hover:bg-surface-0 hover:text-text transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            onClick={() => {
-              closeTabsToLeft(tabContextMenu.tabId)
-              closeTabContextMenu()
-            }}
-          >
-            <X size={13} weight="bold" className="text-overlay-1" aria-hidden="true" />
-            Close Tabs to the Left
-          </button>
         </div>
       )}
 
@@ -474,22 +307,16 @@ export function MainPanel() {
       <SidePanel
         open={showQueryHistory}
         onClose={() => setShowQueryHistory(false)}
-        title="Query History"
+        title="Recent queries"
       >
-        <QueryHistory
-          onSelectQuery={handleSelectQueryFromPanel}
-          onClose={() => setShowQueryHistory(false)}
-        />
+        <QueryHistory onSelectQuery={handleOpenQuery} />
       </SidePanel>
       <SidePanel
         open={showSavedQueries}
         onClose={() => setShowSavedQueries(false)}
-        title="Saved Queries"
+        title="Saved queries"
       >
-        <SavedQueries
-          onSelectQuery={handleSelectQueryFromPanel}
-          onClose={() => setShowSavedQueries(false)}
-        />
+        <SavedQueries onSelectQuery={handleOpenQuery} />
       </SidePanel>
     </div>
   )

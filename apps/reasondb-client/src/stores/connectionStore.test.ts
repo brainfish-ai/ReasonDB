@@ -253,4 +253,56 @@ describe('connectionStore', () => {
       expect(state.connectionError).toBeNull()
     })
   })
+
+  describe('browser secret persistence', () => {
+    it('strips apiKey from reasondb-connections and uses sessionStorage by default', () => {
+      window.localStorage.clear()
+      window.sessionStorage.clear()
+
+      const created = useConnectionStore.getState().addConnection({
+        name: 'Session Cluster',
+        host: 'db.example.com',
+        port: 443,
+        basePath: '/reasondb',
+        ssl: true,
+        apiKey: 'rdb_session_only',
+      })
+
+      const persistedRaw = window.localStorage.getItem('reasondb-connections')
+      expect(persistedRaw).not.toBeNull()
+      expect(persistedRaw).not.toContain('rdb_session_only')
+      expect(window.sessionStorage.getItem(`reasondb:session-key:${created.id}`)).toBe(
+        'rdb_session_only',
+      )
+      expect(window.localStorage.getItem(`reasondb:remembered-key:${created.id}`)).toBeNull()
+    })
+
+    it('moves key to localStorage only when rememberApiKey is enabled', () => {
+      window.localStorage.clear()
+      window.sessionStorage.clear()
+
+      const created = useConnectionStore.getState().addConnection({
+        name: 'Remembered Cluster',
+        host: 'db.example.com',
+        port: 443,
+        ssl: true,
+        apiKey: 'rdb_remember_me',
+        rememberApiKey: true,
+      })
+
+      expect(window.localStorage.getItem(`reasondb:remembered-key:${created.id}`)).toBe(
+        'rdb_remember_me',
+      )
+      expect(window.sessionStorage.getItem(`reasondb:session-key:${created.id}`)).toBeNull()
+
+      useConnectionStore.getState().updateConnection(created.id, { rememberApiKey: false })
+      expect(window.localStorage.getItem(`reasondb:remembered-key:${created.id}`)).toBeNull()
+      expect(window.sessionStorage.getItem(`reasondb:session-key:${created.id}`)).toBe(
+        'rdb_remember_me',
+      )
+
+      useConnectionStore.getState().deleteConnection(created.id)
+      expect(window.sessionStorage.getItem(`reasondb:session-key:${created.id}`)).toBeNull()
+    })
+  })
 })

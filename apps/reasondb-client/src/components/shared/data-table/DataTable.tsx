@@ -1,70 +1,22 @@
-import { flexRender, type Table, type RowData } from '@tanstack/react-table'
+import type { KeyboardEvent } from 'react'
+import { CaretDown, CaretUp, Check } from '@phosphor-icons/react'
+import { flexRender, type Header, type Table, type RowData } from '@tanstack/react-table'
+import { ContextMenu, MenuButton, type MenuAction } from '@/components/ui/Menu'
 import { cn } from '@/lib/utils'
+import { FLEXIBLE_COLUMN_MIN_WIDTH } from './columns'
 
-// Value formatting helper
-export function formatCellValue(value: unknown): React.ReactNode {
-  if (value === null) return <span className="text-overlay-0 italic">null</span>
-  if (value === undefined) return <span className="text-overlay-0 italic">undefined</span>
-  if (typeof value === 'boolean') {
-    return <span className={value ? 'text-green' : 'text-red'}>{String(value)}</span>
-  }
-  if (typeof value === 'number') {
-    return <span className="text-peach font-mono">{value}</span>
-  }
-  if (Array.isArray(value)) {
-    return (
-      <div className="flex flex-wrap gap-1">
-        {value.slice(0, 3).map((item, i) => (
-          <span key={i} className="px-1.5 py-0.5 text-xs bg-surface-1 rounded text-subtext-0">
-            {String(item)}
-          </span>
-        ))}
-        {value.length > 3 && (
-          <span className="text-xs text-overlay-0">+{value.length - 3}</span>
-        )}
-      </div>
-    )
-  }
-  if (typeof value === 'object' && value !== null) {
-    const keys = Object.keys(value)
-    if (keys.length === 0) return <span className="text-overlay-0 italic">empty</span>
-    return (
-      <span className="text-overlay-0 font-mono text-xs">
-        {`{${keys.length} fields}`}
-      </span>
-    )
-  }
-  // Date string
-  if (typeof value === 'string' && value.match(/^\d{4}-\d{2}-\d{2}/)) {
-    return <span className="text-sky">{new Date(value).toLocaleString()}</span>
-  }
-  const strValue = String(value)
-  if (strValue.length > 100) {
-    return (
-      <span className="block max-w-[300px] truncate" title={strValue}>
-        {strValue}
-      </span>
-    )
-  }
-  return strValue
-}
+const ACTIONS_WIDTH = 40
 
 export interface DataTableProps<TData extends RowData> {
   table: Table<TData>
-  /** Optional row click handler */
   onRowClick?: (row: TData) => void
-  /** Get row ID for selection highlighting */
   getRowId?: (row: TData) => string
-  /** Currently selected row ID */
   selectedRowId?: string | null
-  /** Optional render function for row actions */
-  renderRowActions?: (row: TData) => React.ReactNode
-  /** Whether to show zebra striping */
-  striped?: boolean
-  /** Custom class for table */
-  className?: string
-  /** Sticky header */
-  stickyHeader?: boolean
+  /** Offered on right-click and from the overflow button at the end of the row. */
+  getRowActions?: (row: TData) => MenuAction[]
+  getRowLabel?: (row: TData) => string
+  /** Row that was just copied. Its overflow button briefly shows a check mark. */
+  copiedRowId?: string | null
 }
 
 export function DataTable<TData extends RowData>({
@@ -72,74 +24,165 @@ export function DataTable<TData extends RowData>({
   onRowClick,
   getRowId,
   selectedRowId,
-  renderRowActions,
-  striped = true,
-  className,
-  stickyHeader = true,
+  getRowActions,
+  getRowLabel,
+  copiedRowId,
 }: DataTableProps<TData>) {
+  const columns = table.getVisibleLeafColumns()
+  const minWidth =
+    columns.reduce((sum, column) => sum + (column.columnDef.meta?.width ?? FLEXIBLE_COLUMN_MIN_WIDTH), 0) +
+    (getRowActions ? ACTIONS_WIDTH : 0)
+
+  // With only fixed widths, a spare column takes the rest. Otherwise the browser stretches them all.
+  const needsFiller = columns.every((column) => column.columnDef.meta?.width !== undefined)
+
+  const handleRowKeyDown = (event: KeyboardEvent<HTMLTableRowElement>, row: TData) => {
+    if (event.target !== event.currentTarget) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onRowClick?.(row)
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const sibling =
+        event.key === 'ArrowDown'
+          ? event.currentTarget.nextElementSibling
+          : event.currentTarget.previousElementSibling
+      if (sibling instanceof HTMLElement) {
+        event.preventDefault()
+        sibling.focus()
+      }
+    }
+  }
+
   return (
-    <table className={cn('w-full text-sm', className)}>
-      <thead className={cn(
-        'bg-mantle border-b border-border',
-        stickyHeader && 'sticky top-0 z-10'
-      )}>
+    <table className="w-full table-fixed border-separate border-spacing-0 text-[13px]" style={{ minWidth }}>
+      <colgroup>
+        {columns.map((column) => (
+          <col key={column.id} style={{ width: column.columnDef.meta?.width }} />
+        ))}
+        {needsFiller && <col />}
+        {getRowActions && <col style={{ width: ACTIONS_WIDTH }} />}
+      </colgroup>
+      <thead>
         {table.getHeaderGroups().map((headerGroup) => (
           <tr key={headerGroup.id}>
             {headerGroup.headers.map((header) => (
-              <th
-                key={header.id}
-                className="px-3 py-2 text-left text-xs font-semibold text-subtext-0"
-              >
-                {header.isPlaceholder
-                  ? null
-                  : flexRender(header.column.columnDef.header, header.getContext())}
-              </th>
+              <HeaderCell key={header.id} header={header} />
             ))}
-            {renderRowActions && (
-              <th className="px-3 py-2 w-24 text-right text-xs font-semibold text-subtext-0">
-                actions
+            {needsFiller && <td className="sticky top-0 z-10 border-b border-border bg-mantle p-0" />}
+            {getRowActions && (
+              <th scope="col" className="sticky right-0 top-0 z-20 border-b border-border bg-mantle">
+                <span className="sr-only">Actions</span>
               </th>
             )}
           </tr>
         ))}
       </thead>
       <tbody>
-        {table.getRowModel().rows.map((row, idx) => {
+        {table.getRowModel().rows.map((row) => {
           const rowId = getRowId ? getRowId(row.original) : row.id
           const isSelected = selectedRowId === rowId
+          const actions = getRowActions?.(row.original)
 
-          return (
+          const tableRow = (
             <tr
               key={row.id}
+              tabIndex={onRowClick ? 0 : undefined}
+              aria-current={isSelected || undefined}
               onClick={onRowClick ? () => onRowClick(row.original) : undefined}
+              onKeyDown={onRowClick ? (event) => handleRowKeyDown(event, row.original) : undefined}
               className={cn(
-                'border-b border-border/50 transition-colors',
-                onRowClick && 'cursor-pointer',
-                isSelected
-                  ? 'bg-mauve/20'
-                  : striped
-                  ? idx % 2 === 0
-                    ? 'bg-base hover:bg-surface-0/50'
-                    : 'bg-mantle/30 hover:bg-surface-0/50'
-                  : 'bg-base hover:bg-surface-0/50'
+                'focus-inset group',
+                onRowClick && 'cursor-default',
+                isSelected ? 'bg-selected' : 'bg-base hover:bg-surface-0',
               )}
             >
               {row.getVisibleCells().map((cell) => (
-                <td key={cell.id} className="px-3 py-2 text-text max-w-[200px]">
-                  <div className="truncate">
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </div>
+                <td
+                  key={cell.id}
+                  className={cn(
+                    'h-8 border-b border-border/70 px-3 py-0 text-text first:pl-4',
+                    cell.column.columnDef.meta?.align === 'right' && 'text-right',
+                  )}
+                >
+                  <div className="truncate">{flexRender(cell.column.columnDef.cell, cell.getContext())}</div>
                 </td>
               ))}
-              {renderRowActions && (
-                <td className="px-3 py-2">
-                  {renderRowActions(row.original)}
+              {needsFiller && <td className="border-b border-border/70 p-0" />}
+              {actions && (
+                <td
+                  className="sticky right-0 border-b border-border/70 bg-inherit px-2 py-0"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  {copiedRowId === rowId ? (
+                    <span className="flex h-6 w-6 items-center justify-center text-primary" role="status">
+                      <Check size={14} aria-hidden="true" />
+                      <span className="sr-only">Copied</span>
+                    </span>
+                  ) : (
+                    <MenuButton
+                      label={`Actions for ${getRowLabel?.(row.original) ?? rowId}`}
+                      actions={actions}
+                      className={cn(
+                        'focus-visible:opacity-100 group-hover:opacity-100 group-focus-visible:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100',
+                        !isSelected && 'opacity-0',
+                      )}
+                    />
+                  )}
                 </td>
               )}
             </tr>
           )
+
+          return actions ? (
+            <ContextMenu key={row.id} actions={actions}>
+              {tableRow}
+            </ContextMenu>
+          ) : (
+            tableRow
+          )
         })}
       </tbody>
     </table>
+  )
+}
+
+function HeaderCell<TData extends RowData>({ header }: { header: Header<TData, unknown> }) {
+  const { column } = header
+  const sorted = column.getIsSorted()
+  const alignRight = column.columnDef.meta?.align === 'right'
+  const label = flexRender(column.columnDef.header, header.getContext())
+  const SortIcon = sorted === 'desc' ? CaretDown : CaretUp
+
+  return (
+    <th
+      scope="col"
+      aria-sort={sorted === 'asc' ? 'ascending' : sorted === 'desc' ? 'descending' : undefined}
+      className={cn(
+        'sticky top-0 z-10 h-8 border-b border-border bg-mantle px-3 py-0 text-xs font-medium text-overlay-0 first:pl-4',
+        alignRight ? 'text-right' : 'text-left',
+      )}
+    >
+      {column.getCanSort() ? (
+        <button
+          type="button"
+          onClick={column.getToggleSortingHandler()}
+          className={cn(
+            'group/sort flex max-w-full items-center gap-1 rounded-sm transition-colors duration-100 hover:text-text',
+            alignRight && 'ml-auto flex-row-reverse',
+            sorted && 'text-text',
+          )}
+        >
+          <span className="truncate">{label}</span>
+          <SortIcon
+            size={10}
+            weight="bold"
+            className={cn('shrink-0', !sorted && 'opacity-0 group-hover/sort:opacity-60')}
+            aria-hidden="true"
+          />
+        </button>
+      ) : (
+        <span className="block truncate">{label}</span>
+      )}
+    </th>
   )
 }

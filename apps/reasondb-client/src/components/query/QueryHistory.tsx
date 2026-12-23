@@ -1,171 +1,75 @@
 import { useState } from 'react'
 import { formatDistanceToNow } from 'date-fns'
-import {
-  Clock,
-  Play,
-  Trash,
-  CheckCircle,
-  XCircle,
-  CaretRight,
-} from '@phosphor-icons/react'
-import { useQueryStore, type QueryHistoryItem } from '@/stores/queryStore'
-import { useConnectionStore } from '@/stores/connectionStore'
+import { X } from '@phosphor-icons/react'
+import { formatDuration, plural } from '@/lib/format'
+import { useQueryStore } from '@/stores/queryStore'
 import { Button } from '@/components/ui/Button'
-import { cn } from '@/lib/utils'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { EmptyState } from '@/components/ui/EmptyState'
+import { IconButton } from '@/components/ui/IconButton'
+import { RqlText } from './RqlText'
 
-interface QueryHistoryProps {
-  onSelectQuery?: (query: string) => void
-  onClose?: () => void
-}
-
-export function QueryHistory({ onSelectQuery, onClose }: QueryHistoryProps) {
-  const { history, removeFromHistory, clearHistory, setCurrentQuery } = useQueryStore()
-  const { connections } = useConnectionStore()
-  const [expandedId, setExpandedId] = useState<string | null>(null)
-
-  const handleSelectQuery = (item: QueryHistoryItem) => {
-    setCurrentQuery(item.query)
-    onSelectQuery?.(item.query)
-    onClose?.()
-  }
-
-  const getConnectionName = (connectionId: string) => {
-    return connections.find((c) => c.id === connectionId)?.name || 'Unknown'
-  }
+export function QueryHistory({ onSelectQuery }: { onSelectQuery: (query: string) => void }) {
+  const { history, removeFromHistory, clearHistory } = useQueryStore()
+  const [isClearing, setIsClearing] = useState(false)
 
   if (history.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full p-6 text-center">
-        <Clock size={48} weight="duotone" className="text-overlay-0 mb-3" />
-        <p className="text-sm text-subtext-0">No query history</p>
-        <p className="text-xs text-overlay-0 mt-1">
-          Your executed queries will appear here
-        </p>
-      </div>
-    )
+    return <EmptyState title="No recent queries">Queries you run show up here.</EmptyState>
   }
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-mantle">
-        <div className="flex items-center gap-2 text-sm font-medium">
-          <Clock size={16} weight="duotone" />
-          Query History
-          <span className="text-xs text-overlay-0">({history.length})</span>
-        </div>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={clearHistory}
-          className="text-xs text-overlay-0 hover:text-red"
-        >
-          <Trash size={14} className="mr-1" />
-          Clear
+    <>
+      <div className="flex h-9 items-center justify-between border-b border-border pl-3 pr-2 text-xs text-overlay-0">
+        <span className="tabular-nums">
+          {history.length === 1 ? '1 query' : `${history.length} queries`}
+        </span>
+        <Button size="sm" variant="ghost" onClick={() => setIsClearing(true)}>
+          Clear all
         </Button>
       </div>
-
-      {/* History list */}
-      <div className="flex-1 overflow-auto">
+      <ul className="divide-y divide-border">
         {history.map((item) => (
-          <div
-            key={item.id}
-            className={cn(
-              'group border-b border-border/50 hover:bg-surface-0/50 transition-colors'
-            )}
-          >
-            {/* Header row */}
-            <div
-              className="flex items-center gap-2 px-3 py-2 cursor-pointer"
-              onClick={() => setExpandedId(expandedId === item.id ? null : item.id)}
+          <li key={item.id} className="group relative hover:bg-surface-0">
+            <button
+              type="button"
+              onClick={() => onSelectQuery(item.query)}
+              title="Open in editor"
+              className="focus-inset block w-full py-2.5 pl-3 pr-10 text-left"
             >
-              <CaretRight
-                size={12}
-                weight="bold"
-                className={cn(
-                  'text-overlay-0 transition-transform',
-                  expandedId === item.id && 'rotate-90'
+              <span className="line-clamp-3 whitespace-pre-wrap break-words font-mono text-xs leading-[18px] text-text">
+                <RqlText query={item.query} />
+              </span>
+              <span className="mt-1 flex gap-3 text-xs tabular-nums text-overlay-0">
+                <span>{formatDistanceToNow(new Date(item.executedAt), { addSuffix: true })}</span>
+                <span>{formatDuration(item.executionTime)}</span>
+                {item.error ? (
+                  <span className="text-red">Failed</span>
+                ) : (
+                  <span>{item.outcome ?? plural(item.rowCount, 'row')}</span>
                 )}
-              />
-              
-              {item.error ? (
-                <XCircle size={14} weight="fill" className="text-red shrink-0" />
-              ) : (
-                <CheckCircle size={14} weight="fill" className="text-green shrink-0" />
-              )}
-
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-mono truncate text-text">
-                  {item.query.slice(0, 60)}
-                  {item.query.length > 60 && '...'}
-                </p>
-                <div className="flex items-center gap-2 mt-0.5 text-[10px] text-overlay-0">
-                  <span>{formatDistanceToNow(new Date(item.executedAt), { addSuffix: true })}</span>
-                  <span>•</span>
-                  <span>{item.executionTime}ms</span>
-                  <span>•</span>
-                  <span>{item.rowCount} rows</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    handleSelectQuery(item)
-                  }}
-                  className="p-1 rounded hover:bg-surface-1 text-overlay-0 hover:text-text"
-                  title="Use this query"
-                >
-                  <Play size={12} />
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    removeFromHistory(item.id)
-                  }}
-                  className="p-1 rounded hover:bg-surface-1 text-overlay-0 hover:text-red"
-                  title="Remove from history"
-                >
-                  <Trash size={12} />
-                </button>
-              </div>
-            </div>
-
-            {/* Expanded content */}
-            {expandedId === item.id && (
-              <div className="px-3 pb-3">
-                <div className="bg-surface-0 rounded-md p-2 mb-2">
-                  <pre className="text-xs font-mono text-text whitespace-pre-wrap break-all">
-                    {item.query}
-                  </pre>
-                </div>
-                
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] text-overlay-0">
-                    Connection: {getConnectionName(item.connectionId)}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => handleSelectQuery(item)}
-                    className="h-6 text-xs"
-                  >
-                    <Play size={12} className="mr-1" />
-                    Use Query
-                  </Button>
-                </div>
-
-                {item.error && (
-                  <div className="mt-2 p-2 bg-red/10 rounded-md">
-                    <p className="text-xs text-red">{item.error}</p>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+              </span>
+              {item.error && <span className="mt-1 line-clamp-2 break-words text-xs text-red">{item.error}</span>}
+            </button>
+            <IconButton
+              size="sm"
+              label="Remove from history"
+              onClick={() => removeFromHistory(item.id)}
+              className="absolute right-2 top-2 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              <X size={12} aria-hidden="true" />
+            </IconButton>
+          </li>
         ))}
-      </div>
-    </div>
+      </ul>
+      <ConfirmDialog
+        open={isClearing}
+        onClose={() => setIsClearing(false)}
+        title="Clear recent queries?"
+        confirmLabel="Clear history"
+        onConfirm={clearHistory}
+      >
+        This removes the list for every connection on this device. Saved queries are kept.
+      </ConfirmDialog>
+    </>
   )
 }

@@ -1,118 +1,84 @@
 import { useEffect, useState } from 'react'
-import {
-  CheckCircle,
-  WarningCircle,
-  Table,
-  FileText,
-  Lightning,
-} from '@phosphor-icons/react'
+import { IngestionStatus } from '@/components/ingestion/IngestionStatus'
+import { TextLink } from '@/components/ui/TextLink'
 import type { Connection } from '@/stores/connectionStore'
-import { getClient } from '@/lib/api'
+import { useTableStore } from '@/stores/tableStore'
+import { createClientFromConnection } from '@/lib/api'
+import { plural } from '@/lib/format'
+import { DOCS, GITHUB_URL } from '@/lib/links'
+import { formatServerUrl } from '@/lib/runtime'
 
 interface StatusBarProps {
   connection?: Connection
 }
 
-interface Stats {
-  tableCount: number
-  documentCount: number
-  version: string
+export function StatusBar({ connection }: StatusBarProps) {
+  const tables = useTableStore((state) => state.tables)
+  const version = useServerVersion(connection)
+
+  if (!connection) {
+    return (
+      <Bar>
+        <span>Source-available under ReasonDB License v1.0</span>
+        <span className="ml-auto flex items-center gap-4">
+          <IngestionStatus />
+          <TextLink href={DOCS.home} quiet>Docs</TextLink>
+          <TextLink href={GITHUB_URL} quiet>GitHub</TextLink>
+        </span>
+      </Bar>
+    )
+  }
+
+  const documentCount = tables.reduce((sum, table) => sum + (table.document_count ?? 0), 0)
+
+  return (
+    <Bar>
+      <span className="truncate font-mono" role="status">
+        <span className="sr-only">Connected to </span>
+        {formatServerUrl(connection)}
+      </span>
+      <span className="ml-auto flex shrink-0 items-center gap-4 tabular-nums">
+        <IngestionStatus />
+        {tables.length > 0 && (
+          <>
+            <span>{plural(tables.length, 'table')}</span>
+            <span>{plural(documentCount, 'document')}</span>
+          </>
+        )}
+        {version && <span>v{version}</span>}
+      </span>
+    </Bar>
+  )
 }
 
-export function StatusBar({ connection }: StatusBarProps) {
-  const isConnected = !!connection
-  const [stats, setStats] = useState<Stats | null>(null)
+function Bar({ children }: { children: React.ReactNode }) {
+  return (
+    <footer className="flex h-6 shrink-0 items-center gap-4 border-t border-border bg-mantle px-4 text-[11px] text-overlay-0">
+      {children}
+    </footer>
+  )
+}
+
+function useServerVersion(connection?: Connection): string | null {
+  const [result, setResult] = useState<{ id: string; version: string } | null>(null)
+  const connectionId = connection?.id
 
   useEffect(() => {
-    if (!connection) {
-      setStats(null)
-      return
-    }
-
+    if (!connection) return
     let cancelled = false
-
-    const fetchStats = async () => {
-      const client = getClient(connection.id)
-      if (!client) return
-
-      try {
-        const [tablesRes, healthRes] = await Promise.all([
-          client.listTables(true),
-          client.health(),
-        ])
-
-        if (cancelled) return
-
-        const documentCount = tablesRes.tables.reduce(
-          (sum, t) => sum + (t.document_count ?? 0),
-          0,
-        )
-
-        setStats({
-          tableCount: tablesRes.total,
-          documentCount,
-          version: healthRes.version ?? '',
-        })
-      } catch {
-        // Stats are best-effort — don't surface errors here.
-      }
-    }
-
-    fetchStats()
+    createClientFromConnection(connection)
+      .health()
+      .then((health) => {
+        if (!cancelled && health.version) setResult({ id: connection.id, version: health.version })
+      })
+      .catch(() => {
+        // The version is informational. Connection failures surface elsewhere.
+      })
     return () => {
       cancelled = true
     }
-  }, [connection?.id])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionId])
 
-  return (
-    <footer
-      className="h-6 bg-mantle border-t border-border flex items-center justify-between px-3 text-xs"
-      role="contentinfo"
-    >
-      {/* Left side - Connection status */}
-      <div className="flex items-center gap-4">
-        <div className="flex items-center gap-1.5" role="status" aria-live="polite">
-          {isConnected ? (
-            <>
-              <CheckCircle size={14} weight="fill" className="text-green" aria-hidden="true" />
-              <span className="text-subtext-0">
-                Connected to{' '}
-                <span className="text-text font-medium">{connection.host}</span>
-                :<span className="text-text">{connection.port}</span>
-              </span>
-            </>
-          ) : (
-            <>
-              <WarningCircle size={14} weight="fill" className="text-yellow" aria-hidden="true" />
-              <span className="text-overlay-0">Not connected</span>
-            </>
-          )}
-        </div>
-
-        {isConnected && stats && (
-          <>
-            <div className="h-3 w-px bg-border" aria-hidden="true" />
-            <div className="flex items-center gap-3 text-overlay-0">
-              <div className="flex items-center gap-1">
-                <Table size={12} weight="bold" aria-hidden="true" />
-                <span>{stats.tableCount} {stats.tableCount === 1 ? 'table' : 'tables'}</span>
-              </div>
-              <div className="flex items-center gap-1">
-                <FileText size={12} weight="bold" aria-hidden="true" />
-                <span>{stats.documentCount} {stats.documentCount === 1 ? 'document' : 'documents'}</span>
-              </div>
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* Right side - version */}
-      <div className="flex items-center gap-4">
-        <div className="flex items-center gap-1 text-overlay-0">
-          <Lightning size={12} weight="fill" className="text-mauve" aria-hidden="true" />
-          <span>ReasonDB{stats?.version ? ` v${stats.version}` : ''}</span>
-        </div>
-      </div>
-    </footer>
-  )
+  return result && result.id === connectionId ? result.version : null
 }

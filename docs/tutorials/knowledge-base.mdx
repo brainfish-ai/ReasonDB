@@ -331,7 +331,7 @@ else:
     Use RQL to find which categories match a topic:
 
 ```sql
-SELECT COUNT(*) AS count, metadata.category FROM knowledge_base
+SELECT COUNT(*) AS total FROM knowledge_base
 WHERE tags CONTAINS ANY ('billing') GROUP BY metadata.category
 ```
   </Accordion>

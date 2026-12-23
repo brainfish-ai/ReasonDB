@@ -480,7 +480,8 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
     use reasondb_core::cache::{CachedMatch, CachedQueryResult};
     use std::time::Instant;
 
-    if let Some(ref reason_clause) = query.reason {
+    // EXPLAIN only builds a plan, so it must not reach the LLM.
+    if let Some(reason_clause) = query.reason.as_ref().filter(|_| !query.explain) {
         // Reject immediately if the retrieval LLM is known to be unhealthy.
         if !state.reasoner.is_retrieval_healthy() {
             return Err(ApiError::ServiceUnavailable(
@@ -497,7 +498,7 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
         } else {
             state
                 .query_cache
-                .get(&reason_clause.query, &query.from.table)
+                .get(&reason_clause.query, &reason_cache_scope(query))
         };
         if let Some(cached) = cached {
             tracing::info!(
@@ -556,8 +557,8 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
                 aggregates: None,
                 explain: None,
                 trace_id: cached.trace_id.clone(),
-                abstained: false,
-                abstain_reason: None,
+                abstained: cached.abstained,
+                abstain_reason: cached.abstain_reason.clone(),
             })
         } else {
             let result = state
@@ -608,11 +609,15 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
                     cached_at: Instant::now(),
                     llm_calls_saved: result.stats.llm_calls,
                     trace_id: result.trace_id.clone(),
+                    abstained: result.abstained,
+                    abstain_reason: result.abstain_reason.clone(),
                 };
 
-                state
-                    .query_cache
-                    .insert(&reason_clause.query, &query.from.table, cache_entry);
+                state.query_cache.insert(
+                    &reason_clause.query,
+                    &reason_cache_scope(query),
+                    cache_entry,
+                );
                 tracing::info!(
                     "Cache MISS for query '{}' - cached {} results",
                     reason_clause.query,
@@ -630,6 +635,21 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
             .execute_rql_with_search(query, Some(state.text_index.as_ref()))
             .map_err(|e| ApiError::Internal(format!("Query execution failed: {}", e)))
     }
+}
+
+/// Everything besides the question that changes a REASON result. Caching by table alone
+/// returned the rows of an earlier query after its WHERE, SEARCH or LIMIT was edited.
+fn reason_cache_scope(query: &Query) -> String {
+    format!(
+        "{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        query.from.table,
+        query.where_clause,
+        query.search,
+        query.reason.as_ref().and_then(|r| r.min_confidence),
+        query.related,
+        query.order_by,
+        query.limit,
+    )
 }
 
 /// Execute an RQL query with SSE progress streaming.
@@ -689,7 +709,8 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
         _ => unreachable!(),
     };
 
-    if let Some(reason_clause) = query.reason.clone() {
+    // EXPLAIN only builds a plan, so it must not reach the LLM.
+    if let Some(reason_clause) = query.reason.clone().filter(|_| !query.explain) {
         // Reject immediately if the retrieval LLM is known to be unhealthy.
         if !state.reasoner.is_retrieval_healthy() {
             let err_event = Event::default()
@@ -712,7 +733,7 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
         } else {
             state
                 .query_cache
-                .get(&reason_clause.query, &query.from.table)
+                .get(&reason_clause.query, &reason_cache_scope(&query))
         };
         if let Some(cached) = cached {
             tracing::info!(
@@ -769,8 +790,8 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
                 aggregates: None,
                 explain: None,
                 trace_id: cached.trace_id.clone(),
-                abstained: false,
-                abstain_reason: None,
+                abstained: cached.abstained,
+                abstain_reason: cached.abstain_reason.clone(),
             };
             let response = apply_projection(result.into(), &query.select);
             let event = Event::default()
@@ -789,6 +810,7 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
             let query_clone = query.clone();
             let reason_query_str = reason_clause.query.clone();
             let table_name = query.from.table.clone();
+            let cache_scope = reason_cache_scope(&query);
             let nocache = request.nocache;
 
             // Background task: run the executor, forward progress to SSE
@@ -860,10 +882,11 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
                                 cached_at: Instant::now(),
                                 llm_calls_saved: result.stats.llm_calls,
                                 trace_id: result.trace_id.clone(),
+                                abstained: result.abstained,
+                                abstain_reason: result.abstain_reason.clone(),
                             };
                             let q = cache_entry.query.clone();
-                            let t = cache_entry.table_id.clone();
-                            query_cache.insert(&q, &t, cache_entry);
+                            query_cache.insert(&q, &cache_scope, cache_entry);
                         }
 
                         let response = apply_projection(result.into(), &query_clone.select);
@@ -1072,4 +1095,104 @@ pub async fn get_trace<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     }
 
     Ok(Json(trace))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ServerConfig;
+    use axum_test::TestServer;
+    use reasondb_core::cache::CachedQueryResult;
+    use reasondb_core::llm::MockReasoner;
+    use reasondb_core::{ApiKeyStore, Document, NodeStore, Table, TextIndex};
+
+    fn test_state(dir: &tempfile::TempDir) -> Arc<AppState<MockReasoner>> {
+        let db = Arc::new(reasondb_core::open_database(dir.path().join("test.db")).unwrap());
+        let store = NodeStore::from_db(Arc::clone(&db)).unwrap();
+        store
+            .insert_table(&Table::with_id("tbl_legal".into(), "legal".into()))
+            .unwrap();
+        for (title, status) in [("Contract A", "active"), ("Contract B", "draft")] {
+            let mut doc = Document::new(title.to_string(), "tbl_legal");
+            doc.set_metadata("status", serde_json::json!(status));
+            store.insert_document(&doc).unwrap();
+        }
+        let mut config = ServerConfig::default();
+        config.rate_limit.enabled = false;
+        let (state, _jobs) = AppState::new(
+            store,
+            TextIndex::open(dir.path().join("index")).unwrap(),
+            MockReasoner::new(),
+            ApiKeyStore::new(db).unwrap(),
+            config,
+        );
+        Arc::new(state)
+    }
+
+    fn parse(rql: &str) -> Query {
+        Query::parse(rql).unwrap()
+    }
+
+    #[tokio::test]
+    async fn cached_abstention_is_returned_by_both_query_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(&dir);
+        let rql = "SELECT * FROM legal REASON 'Who owns the moon?'";
+        let query = parse(rql);
+        state.query_cache.insert(
+            "Who owns the moon?",
+            &reason_cache_scope(&query),
+            CachedQueryResult {
+                query: "Who owns the moon?".into(),
+                table_id: "legal".into(),
+                matches: Vec::new(),
+                cached_at: std::time::Instant::now(),
+                llm_calls_saved: 3,
+                trace_id: Some("trace-1".into()),
+                abstained: true,
+                abstain_reason: Some("insufficient evidence".into()),
+            },
+        );
+
+        let server = TestServer::new(crate::create_server(state));
+        let body = serde_json::json!({ "query": rql });
+
+        let json: serde_json::Value = server.post("/v1/query").json(&body).await.json();
+        assert_eq!(json["abstained"], true);
+        assert_eq!(json["abstain_reason"], "insufficient evidence");
+        assert_eq!(json["trace_id"], "trace-1");
+
+        let stream = server.post("/v1/query/stream").json(&body).await.text();
+        assert!(stream.contains("\"abstained\":true"), "{stream}");
+        assert!(stream.contains("insufficient evidence"), "{stream}");
+    }
+
+    #[test]
+    fn reason_cache_scope_follows_every_clause_that_changes_the_result() {
+        let base = parse("SELECT * FROM legal REASON 'q'");
+        for edited in [
+            "SELECT * FROM policies REASON 'q'",
+            "SELECT * FROM legal WHERE title = 'A' REASON 'q'",
+            "SELECT * FROM legal SEARCH 'fee' REASON 'q'",
+            "SELECT * FROM legal REASON 'q' WITH CONFIDENCE > 0.9",
+            "SELECT * FROM legal REASON 'q' RELATED TO 'doc_1'",
+            "SELECT * FROM legal REASON 'q' ORDER BY title",
+            "SELECT * FROM legal REASON 'q' LIMIT 3",
+        ] {
+            assert_ne!(
+                reason_cache_scope(&base),
+                reason_cache_scope(&parse(edited)),
+                "{edited}"
+            );
+        }
+        assert_ne!(
+            reason_cache_scope(&parse("SELECT * FROM legal WHERE title = 'A' REASON 'q'")),
+            reason_cache_scope(&parse("SELECT * FROM legal WHERE title = 'a' REASON 'q'")),
+        );
+        // Projection happens after the cache, so it can share an entry.
+        assert_eq!(
+            reason_cache_scope(&base),
+            reason_cache_scope(&parse("SELECT title FROM legal REASON 'q'")),
+        );
+    }
 }

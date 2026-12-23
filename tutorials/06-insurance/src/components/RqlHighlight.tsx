@@ -1,30 +1,11 @@
 /**
- * Lightweight RQL syntax highlighter — no Monaco, no external deps.
- * Mirrors the token categories from packages/rql-editor/src/rql-language.ts.
+ * Lightweight RQL syntax highlighter without Monaco.
+ * Keywords come from @reasondb/rql-editor, which is tested against the server's lexer.
  */
+import { RQL_AGGREGATES, RQL_KEYWORDS } from '@reasondb/rql-editor'
 
-const KEYWORDS = new Set([
-  // Standard SQL
-  'SELECT', 'FROM', 'WHERE', 'INSERT', 'INTO', 'UPDATE', 'DELETE',
-  'CREATE', 'DROP', 'ALTER', 'TABLE', 'INDEX',
-  'SET', 'VALUES', 'AND', 'OR', 'NOT', 'IN', 'LIKE', 'BETWEEN',
-  'IS', 'NULL', 'TRUE', 'FALSE',
-  'ORDER', 'BY', 'ASC', 'DESC', 'LIMIT', 'OFFSET',
-  'GROUP', 'HAVING', 'JOIN', 'LEFT', 'RIGHT', 'INNER', 'OUTER', 'ON',
-  'AS', 'DISTINCT', 'ALL', 'EXISTS',
-  // ReasonDB-specific
-  'REASON', 'SEARCH', 'SEMANTIC', 'EMBED', 'SIMILAR', 'TO',
-  'SUMMARIZE', 'EXTRACT', 'CHUNK', 'RELATE', 'LINK',
-  'WITH', 'CONTEXT', 'THRESHOLD', 'TOP', 'VECTOR', 'CONTAINS', 'ANY',
-])
-
-const BUILTINS = new Set([
-  'LOWER', 'UPPER', 'TRIM', 'LENGTH', 'SUBSTRING', 'CONCAT', 'REPLACE',
-  'ABS', 'CEIL', 'FLOOR', 'ROUND', 'SQRT', 'POW', 'MOD',
-  'COUNT', 'SUM', 'AVG', 'MIN', 'MAX',
-  'NOW', 'DATE', 'TIME', 'YEAR', 'MONTH', 'DAY',
-  'SIMILARITY', 'DISTANCE', 'EMBEDDING', 'TOKENS', 'CHUNKS',
-])
+const KEYWORDS: ReadonlySet<string> = new Set(RQL_KEYWORDS)
+const BUILTINS: ReadonlySet<string> = new Set(RQL_AGGREGATES)
 
 type TokenType =
   | 'keyword'
@@ -52,15 +33,6 @@ function tokenize(src: string): Token[] {
     if (src[i] === '-' && src[i + 1] === '-') {
       const end = src.indexOf('\n', i)
       const val = end === -1 ? src.slice(i) : src.slice(i, end)
-      tokens.push({ type: 'comment', value: val })
-      i += val.length
-      continue
-    }
-
-    // Block comment
-    if (src[i] === '/' && src[i + 1] === '*') {
-      const end = src.indexOf('*/', i + 2)
-      const val = end === -1 ? src.slice(i) : src.slice(i, end + 2)
       tokens.push({ type: 'comment', value: val })
       i += val.length
       continue

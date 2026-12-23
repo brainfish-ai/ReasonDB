@@ -1,42 +1,33 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
-  Table,
+  Table as TableIcon,
   Plus,
-  DotsThree,
   MagnifyingGlass,
-  Eye,
   ArrowClockwise,
-  Pencil,
-  Trash,
-  Warning,
+  CircleNotch,
 } from '@phosphor-icons/react'
 import { useTableStore, type Table as TableType } from '@/stores/tableStore'
 import { useTabsStore } from '@/stores/tabsStore'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { Button } from '@/components/ui/Button'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { IconButton } from '@/components/ui/IconButton'
+import { Input } from '@/components/ui/Input'
+import { Notice } from '@/components/ui/Notice'
+import { ContextMenu, MenuButton, type MenuAction } from '@/components/ui/Menu'
+import { plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { createClient, type TableSummary } from '@/lib/api'
-import { setValueFetcher, useSchemaStore } from '@/lib/rql-language'
+import { createClientFromConnection, type TableSummary } from '@/lib/api'
+import { onTablesChanged } from '@/lib/data-events'
 import { CreateTableDialog } from '@/components/table/CreateTableDialog'
 import { EditTableDialog } from '@/components/table/EditTableDialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/Dialog'
 
 function apiTableToStoreTable(apiTable: TableSummary): TableType {
   return {
     id: apiTable.id,
     name: apiTable.name,
-    description: apiTable.description,
     metadata: {},
     document_count: apiTable.document_count,
     total_nodes: apiTable.total_nodes,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
   }
 }
 
@@ -44,67 +35,50 @@ interface TableItemProps {
   table: TableType
   isSelected: boolean
   onSelect: () => void
-  onViewData: () => void
-  onContextMenu: (e: React.MouseEvent) => void
+  onEdit: () => void
+  onDelete: () => void
 }
 
-function TableItem({ table, isSelected, onSelect, onViewData, onContextMenu }: TableItemProps) {
+function TableItem({ table, isSelected, onSelect, onEdit, onDelete }: TableItemProps) {
+  const actions: MenuAction[] = [
+    { label: 'Open', onSelect },
+    { label: 'Edit', onSelect: onEdit },
+    { label: 'Delete', onSelect: onDelete, destructive: true, separated: true },
+  ]
+  const count = table.document_count.toLocaleString()
+
   return (
-    <div className={cn('border-b border-border/30')}>
-      <div
-        className={cn(
-          'flex items-center gap-2 px-3 py-2 cursor-pointer transition-colors group',
-          isSelected
-            ? 'bg-mauve/20'
-            : 'hover:bg-surface-0/50'
-        )}
-        onClick={onSelect}
-        onContextMenu={(e) => onContextMenu(e)}
-      >
-        <Table
-          size={16}
-          weight={isSelected ? 'fill' : 'duotone'}
-          className={isSelected ? 'text-mauve' : 'text-overlay-1'}
+    <ContextMenu actions={actions}>
+      <li className="group relative">
+        <button
+          type="button"
+          onClick={onSelect}
+          aria-current={isSelected || undefined}
+          title={table.description ? `${table.name}\n${table.description}` : table.name}
+          className={cn(
+            'focus-inset flex h-7 w-full items-center gap-2 rounded px-2 text-left text-[13px] transition-colors duration-100',
+            isSelected ? 'bg-selected text-text' : 'text-subtext-0 group-hover:bg-surface-1/60 group-hover:text-text',
+          )}
+        >
+          <TableIcon
+            size={14}
+            className={cn('shrink-0', isSelected ? 'text-primary' : 'text-overlay-0')}
+            aria-hidden="true"
+          />
+          <span className="min-w-0 flex-1 truncate">{table.name}</span>
+          <span className="shrink-0 text-xs tabular-nums text-overlay-0 group-focus-within:invisible group-hover:invisible">
+            <span className="sr-only">, </span>
+            {count}
+            <span className="sr-only"> documents</span>
+          </span>
+        </button>
+        <MenuButton
+          label={`Actions for ${table.name}`}
+          actions={actions}
+          className="absolute right-0.5 top-0.5 opacity-0 focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
         />
-
-        <span className={cn('flex-1 text-sm truncate', isSelected ? 'text-text font-medium' : 'text-subtext-0')}>
-          {table.name}
-        </span>
-
-        <span className="text-xs text-overlay-0">
-          {table.document_count.toLocaleString()} docs
-        </span>
-
-        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-          <button
-            onClick={(e) => {
-              e.stopPropagation()
-              onViewData()
-            }}
-            className="p-1 hover:bg-surface-1 rounded text-overlay-0 hover:text-text"
-            title="View data"
-          >
-            <Eye size={14} />
-          </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation()
-              onContextMenu(e)
-            }}
-            className="p-1 hover:bg-surface-1 rounded text-overlay-0 hover:text-text"
-            title="More options"
-          >
-            <DotsThree size={14} weight="bold" />
-          </button>
-        </div>
-      </div>
-
-      {isSelected && table.description && (
-        <div className="px-3 pb-2 pl-9 bg-mauve/20">
-          <p className="text-xs text-overlay-0">{table.description}</p>
-        </div>
-      )}
-    </div>
+      </li>
+    </ContextMenu>
   )
 }
 
@@ -121,7 +95,7 @@ export function TableBrowser() {
     deleteTable: deleteTableFromStore,
   } = useTableStore()
 
-  const { tabs, activeTabId } = useTabsStore()
+  const { tabs, activeTabId, closeTableTabs } = useTabsStore()
   const activeTab = tabs.find(t => t.id === activeTabId)
   const activeTableId = activeTab?.type === 'table' ? activeTab.tableId : undefined
 
@@ -129,112 +103,25 @@ export function TableBrowser() {
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [editingTable, setEditingTable] = useState<TableType | null>(null)
   const [deletingTable, setDeletingTable] = useState<TableType | null>(null)
-  const [isDeleting, setIsDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
-  const [contextMenu, setContextMenu] = useState<{
-    table: TableType
-    x: number
-    y: number
-  } | null>(null)
-  const [isRefreshSpinning, setIsRefreshSpinning] = useState(false)
-  const refreshSpinTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
-
   const activeConnection = connections.find(c => c.id === activeConnectionId)
 
-  const closeContextMenu = useCallback(() => setContextMenu(null), [])
-
-  useEffect(() => {
-    if (!contextMenu) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeContextMenu()
-    }
-    const onPointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        closeContextMenu()
-      }
-    }
-    document.addEventListener('keydown', onKey)
-    document.addEventListener('mousedown', onPointerDown)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      document.removeEventListener('mousedown', onPointerDown)
-    }
-  }, [contextMenu, closeContextMenu])
-
-  useEffect(() => {
-    if (contextMenu && menuRef.current) {
-      menuRef.current.querySelector<HTMLButtonElement>('button')?.focus()
-    }
-  }, [contextMenu])
-
-  const handleContextMenu = useCallback((e: React.MouseEvent, table: TableType) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setContextMenu({ table, x: e.clientX, y: e.clientY })
-  }, [])
-
-  const handleEdit = useCallback((table: TableType) => {
-    setEditingTable(table)
-    closeContextMenu()
-  }, [closeContextMenu])
-
-  const handleDelete = useCallback((table: TableType) => {
-    closeContextMenu()
-    setDeleteError(null)
-    setDeletingTable(table)
-  }, [closeContextMenu])
-
-  const confirmDelete = useCallback(async () => {
-    if (!deletingTable || !activeConnection) return
-    setIsDeleting(true)
-    setDeleteError(null)
-    try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
-      await client.deleteTable(deletingTable.id, true)
-      deleteTableFromStore(deletingTable.id)
-      setDeletingTable(null)
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Failed to delete table')
-    } finally {
-      setIsDeleting(false)
-    }
-  }, [deletingTable, activeConnection, deleteTableFromStore])
-
-  const handleMenuKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault()
-      const buttons = menuRef.current?.querySelectorAll<HTMLButtonElement>('button')
-      if (!buttons) return
-      const focused = document.activeElement as HTMLElement
-      const idx = Array.from(buttons).indexOf(focused as HTMLButtonElement)
-      const next = e.key === 'ArrowDown'
-        ? buttons[(idx + 1) % buttons.length]
-        : buttons[(idx - 1 + buttons.length) % buttons.length]
-      next.focus()
-    }
+  const deleteTable = async (table: TableType) => {
+    if (!activeConnection) return
+    await createClientFromConnection(activeConnection).deleteTable(table.id, true)
+    deleteTableFromStore(table.id)
+    closeTableTabs(table.id)
   }
 
-  const fetchTables = useCallback(async () => {
+  const fetchTables = useCallback(async (forceRefresh: boolean) => {
     if (!activeConnection) return
 
     setLoadingTables(true)
     setTablesError(null)
 
     try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
+      const client = createClientFromConnection(activeConnection)
 
-      const response = await client.listTables()
+      const response = await client.listTables(forceRefresh)
       const storeTables = response.tables.map(apiTableToStoreTable)
       setTables(storeTables)
     } catch (error) {
@@ -246,186 +133,98 @@ export function TableBrowser() {
     }
   }, [activeConnection, setLoadingTables, setTables, setTablesError])
 
-  const handleRefreshTables = useCallback(() => {
-    setIsRefreshSpinning(true)
-    if (refreshSpinTimer.current) clearTimeout(refreshSpinTimer.current)
-    refreshSpinTimer.current = setTimeout(() => setIsRefreshSpinning(false), 600)
-    fetchTables()
-  }, [fetchTables])
-
   useEffect(() => {
     if (activeConnectionId && activeConnection) {
-      fetchTables()
+      fetchTables(false)
     } else {
       setTables([])
     }
   }, [activeConnectionId, activeConnection, fetchTables, setTables])
 
-  // Refresh table list when ingestion completes
-  useEffect(() => {
-    const handler = () => fetchTables()
-    window.addEventListener('reasondb:tables-changed', handler)
-    return () => window.removeEventListener('reasondb:tables-changed', handler)
-  }, [fetchTables])
-
-  useEffect(() => {
-    if (!activeConnection || tables.length === 0) return
-
-    const { addMetadataFields } = useSchemaStore.getState()
-
-    const fetchMetadataSchemas = async () => {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
-
-      for (const table of tables) {
-        try {
-          const schemaResponse = await client.getTableMetadataSchema(table.id)
-          if (schemaResponse.fields.length > 0) {
-            addMetadataFields(table.name, schemaResponse.fields)
-          }
-        } catch {
-          // Silently ignore - endpoint might not exist or table might be empty
-        }
-      }
-    }
-
-    const timer = setTimeout(fetchMetadataSchemas, 300)
-    return () => clearTimeout(timer)
-  }, [activeConnection, tables])
-
-  useEffect(() => {
-    if (!activeConnection) return
-
-    const client = createClient({
-      host: activeConnection.host,
-      port: activeConnection.port,
-      apiKey: activeConnection.apiKey,
-      useSsl: activeConnection.ssl,
-    })
-
-    setValueFetcher(async (tableId: string, column: string) => {
-      const response = await client.getColumnValues(tableId, column)
-      return response.values.map(v => v.value)
-    })
-  }, [activeConnection])
+  useEffect(() => onTablesChanged(() => fetchTables(true)), [fetchTables])
 
   const filteredTables = tables.filter((t) =>
     t.name.toLowerCase().includes(searchQuery.toLowerCase())
   )
 
-  const handleViewData = (tableId: string) => {
-    selectTable(tableId)
-  }
-
-  if (!activeConnectionId) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full p-6 text-center">
-        <Table size={48} weight="duotone" className="text-overlay-0 mb-3" />
-        <p className="text-sm text-subtext-0">Connect to view tables</p>
-      </div>
-    )
-  }
+  const showFilter = tables.length > 0
+  const isFirstLoad = isLoadingTables && tables.length === 0
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-border">
-        <span className="text-xs font-semibold text-overlay-1 uppercase tracking-wide">
-          Tables ({tables.length})
-        </span>
-        <div className="flex items-center gap-1">
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-6 w-6"
-            onClick={handleRefreshTables}
-            title="Refresh tables"
-            disabled={isLoadingTables}
-          >
-            <ArrowClockwise size={14} className={isLoadingTables || isRefreshSpinning ? 'animate-spin' : ''} />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-6 w-6"
-            onClick={() => setShowCreateDialog(true)}
-            title="Create table"
-          >
-            <Plus size={14} />
-          </Button>
+    <div className="flex h-full flex-col">
+      <div className="flex h-9 shrink-0 items-center gap-1 pl-4 pr-2.5">
+        <h2 className="text-[13px] font-semibold text-text">Tables</h2>
+        <div className="ml-auto flex items-center">
+          <IconButton label="Refresh tables" size="sm" onClick={() => fetchTables(true)} disabled={isLoadingTables}>
+            <ArrowClockwise size={14} className={cn(isLoadingTables && 'animate-spin')} aria-hidden="true" />
+          </IconButton>
+          <IconButton label="New table" size="sm" onClick={() => setShowCreateDialog(true)}>
+            <Plus size={14} aria-hidden="true" />
+          </IconButton>
         </div>
       </div>
 
-      {/* Search */}
-      <div className="p-2">
-        <div className="relative">
+      {showFilter && (
+        <div className="relative px-2 pb-2">
           <MagnifyingGlass
             size={14}
-            className="absolute left-2.5 top-1/2 -translate-y-1/2 text-overlay-0"
+            className="pointer-events-none absolute left-4 top-[7px] text-overlay-0"
+            aria-hidden="true"
           />
-          <input
+          <Input
             type="text"
-            placeholder="Filter tables..."
+            aria-label="Filter tables"
+            placeholder="Filter"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className={cn(
-              'w-full pl-8 pr-3 py-1.5 text-xs rounded-md',
-              'bg-surface-0 border border-border',
-              'text-text placeholder-overlay-0',
-              'focus:outline-none focus:ring-1 focus:ring-primary focus:border-transparent'
-            )}
+            className="h-7 pl-7 text-[13px]"
           />
-        </div>
-      </div>
-
-      {/* Error state */}
-      {tablesError && (
-        <div className="px-3 py-2 mx-2 mb-2 rounded-md bg-red/10 border border-red/20">
-          <p className="text-xs text-red">{tablesError}</p>
-          <button
-            onClick={fetchTables}
-            className="text-xs text-red underline mt-1 hover:text-red/80"
-          >
-            Retry
-          </button>
         </div>
       )}
 
-      {/* Table list */}
-      <div className="flex-1 overflow-auto">
-        {isLoadingTables ? (
-          <div className="flex items-center justify-center h-32">
-            <div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+      {tablesError && (
+        <div className="px-2 pb-2">
+          <Notice kind="error" title="Could not load tables">
+            <p className="break-words">{tablesError}</p>
+            <button
+              type="button"
+              onClick={() => fetchTables(true)}
+              className="mt-1 rounded-sm text-text underline underline-offset-2"
+            >
+              Try again
+            </button>
+          </Notice>
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
+        {isFirstLoad ? (
+          <div className="flex h-16 items-center justify-center text-overlay-0">
+            <CircleNotch size={16} className="animate-spin" aria-label="Loading tables" />
           </div>
-        ) : filteredTables.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-32 text-center px-4">
-            <Table size={32} weight="duotone" className="text-overlay-0 mb-2" />
-            <p className="text-xs text-overlay-0">
-              {searchQuery ? 'No tables match your search' : 'No tables found'}
-            </p>
-          </div>
+        ) : filteredTables.length > 0 ? (
+          <ul className="space-y-px">
+            {filteredTables.map((table) => (
+              <TableItem
+                key={table.id}
+                table={table}
+                isSelected={activeTableId === table.id}
+                onSelect={() => selectTable(table.id)}
+                onEdit={() => setEditingTable(table)}
+                onDelete={() => setDeletingTable(table)}
+              />
+            ))}
+          </ul>
         ) : (
-          filteredTables.map((table) => (
-            <TableItem
-              key={table.id}
-              table={table}
-              isSelected={activeTableId === table.id}
-              onSelect={() => selectTable(table.id)}
-              onViewData={() => handleViewData(table.id)}
-              onContextMenu={(e) => handleContextMenu(e, table)}
-            />
-          ))
+          !tablesError && (
+            <p className="px-2 py-1 text-[13px] leading-5 text-overlay-0">
+              {searchQuery ? 'No matching tables.' : 'No tables on this server yet.'}
+            </p>
+          )
         )}
       </div>
 
-      <CreateTableDialog
-        open={showCreateDialog}
-        onOpenChange={setShowCreateDialog}
-      />
+      <CreateTableDialog open={showCreateDialog} onOpenChange={setShowCreateDialog} />
 
       <EditTableDialog
         open={editingTable !== null}
@@ -433,80 +232,17 @@ export function TableBrowser() {
         table={editingTable}
       />
 
-      {/* Delete confirmation dialog */}
-      <Dialog
+      <ConfirmDialog
         open={deletingTable !== null}
-        onOpenChange={(open) => { if (!open) { setDeletingTable(null); setDeleteError(null) } }}
+        onClose={() => setDeletingTable(null)}
+        title={`Delete ${deletingTable?.name}?`}
+        confirmLabel="Delete table"
+        onConfirm={() => deleteTable(deletingTable!)}
       >
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Warning size={18} className="text-red" weight="fill" aria-hidden="true" />
-              Delete Table
-            </DialogTitle>
-          </DialogHeader>
-          <div className="py-2 space-y-3">
-            <p className="text-sm text-subtext-0">
-              Are you sure you want to delete{' '}
-              <span className="font-semibold text-text">{deletingTable?.name}</span>?
-              This will permanently remove the table and all its documents.
-            </p>
-            {deleteError && (
-              <div className="rounded-md bg-red/10 border border-red/20 px-3 py-2">
-                <p className="text-xs text-red">{deleteError}</p>
-              </div>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => { setDeletingTable(null); setDeleteError(null) }}
-              disabled={isDeleting}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={confirmDelete}
-              disabled={isDeleting}
-            >
-              {isDeleting ? 'Deleting...' : 'Delete'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {contextMenu && (
-        <div
-          ref={menuRef}
-          role="menu"
-          aria-label={`Actions for ${contextMenu.table.name}`}
-          className={cn(
-            'fixed z-50 min-w-[160px] rounded-md border border-border',
-            'bg-mantle shadow-lg py-1'
-          )}
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onKeyDown={handleMenuKeyDown}
-        >
-          <button
-            role="menuitem"
-            onClick={() => handleEdit(contextMenu.table)}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-surface-0 text-left focus:bg-surface-0 focus:outline-none"
-          >
-            <Pencil size={14} aria-hidden="true" />
-            Edit
-          </button>
-          <div className="h-px bg-border my-1" role="separator" />
-          <button
-            role="menuitem"
-            onClick={() => handleDelete(contextMenu.table)}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-surface-0 text-left text-red focus:bg-surface-0 focus:outline-none"
-          >
-            <Trash size={14} aria-hidden="true" />
-            Delete
-          </button>
-        </div>
-      )}
+        {deletingTable && deletingTable.document_count > 0
+          ? `Its ${plural(deletingTable.document_count, 'document')} will be deleted too. This cannot be undone.`
+          : 'This cannot be undone.'}
+      </ConfirmDialog>
     </div>
   )
 }

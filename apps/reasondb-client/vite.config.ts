@@ -31,14 +31,7 @@ export default defineConfig({
     target: process.env.TAURI_PLATFORM == 'windows' ? 'chrome105' : 'safari14',
     minify: !process.env.TAURI_DEBUG ? 'esbuild' : false,
     sourcemap: !!process.env.TAURI_DEBUG,
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          monaco: ['monaco-editor', '@monaco-editor/react'],
-          visualization: ['d3', 'elkjs', 'reactflow'],
-          parser: ['node-sql-parser'],
-        },
-      },
-    },
+    // Monaco is one chunk, loaded when the query editor first opens.
+    chunkSizeWarningLimit: 3400,
   },
 })

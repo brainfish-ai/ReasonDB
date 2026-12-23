@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { X } from '@phosphor-icons/react'
 import { cn } from '@/lib/utils'
+import { IconButton } from './IconButton'
 
 interface SidePanelProps {
   open: boolean
@@ -17,7 +18,7 @@ export function SidePanel({ open, onClose, title, children, width = 380 }: SideP
     if (!open) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose()
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
@@ -29,7 +30,7 @@ export function SidePanel({ open, onClose, title, children, width = 380 }: SideP
     <>
       {/* Backdrop */}
       <div
-        className="absolute inset-0 z-30 bg-crust/40"
+        className="absolute inset-0 z-30 bg-black/30"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -40,22 +41,17 @@ export function SidePanel({ open, onClose, title, children, width = 380 }: SideP
         role="dialog"
         aria-label={title}
         className={cn(
-          'absolute top-0 right-0 z-40 h-full flex flex-col',
-          'bg-mantle border-l border-border shadow-xl',
-          'animate-in slide-in-from-right duration-200'
+          'absolute right-0 top-0 z-40 flex h-full max-w-full flex-col',
+          'bg-mantle border-l border-border shadow-lg'
         )}
         style={{ width }}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-          <h2 className="text-sm font-semibold text-text">{title}</h2>
-          <button
-            onClick={onClose}
-            className="p-1 rounded-md text-overlay-0 hover:text-text hover:bg-surface-0 transition-colors"
-            aria-label="Close panel"
-          >
-            <X size={16} weight="bold" />
-          </button>
+        <div className="flex items-center justify-between h-10 px-3 border-b border-border">
+          <h2 className="text-[13px] font-semibold text-text">{title}</h2>
+          <IconButton label="Close panel" onClick={onClose}>
+            <X size={14} aria-hidden="true" />
+          </IconButton>
         </div>
 
         {/* Content */}

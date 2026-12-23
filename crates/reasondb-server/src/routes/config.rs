@@ -17,7 +17,6 @@ use reasondb_core::llm::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tower_http::cors::{Any, CorsLayer};
 use tracing::info;
 
 use crate::{
@@ -34,21 +33,39 @@ pub struct PatchLlmSettings {
 
 /// Build the config sub-router (DynamicReasoner-specific).
 ///
-/// Includes its own CORS layer because these routes are merged after
-/// `create_server` has already applied middleware to the main router.
+/// Shares the server's configured CORS policy because these routes are merged
+/// after `create_server` has already applied middleware to the main router.
 pub fn config_routes(state: Arc<AppState<DynamicReasoner>>) -> Router {
-    Router::new()
+    let cors_layer = if state.config.enable_cors {
+        state.config.cors.build_layer()
+    } else {
+        None
+    };
+
+    let mut router = Router::new()
         .route("/v1/config/llm", get(get_llm_config))
         .route("/v1/config/llm", put(put_llm_config))
         .route("/v1/config/llm", patch(patch_llm_config))
         .route("/v1/config/llm/test", post(test_llm_config))
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        )
-        .with_state(state)
+        .with_state(state.clone());
+
+    router = router.layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        crate::auth_middleware,
+    ));
+
+    if state.config.rate_limit.enabled {
+        router = router.layer(axum::middleware::from_fn_with_state(
+            state.rate_limit_store.clone(),
+            crate::ratelimit::rate_limit_middleware,
+        ));
+    }
+
+    if let Some(layer) = cors_layer {
+        router = router.layer(layer);
+    }
+
+    router
 }
 
 /// GET /v1/config/llm — return current settings (keys masked)

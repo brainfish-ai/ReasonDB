@@ -974,6 +974,27 @@ fn test_execute_explain() {
 }
 
 #[test]
+fn test_explain_names_full_field_paths() {
+    let (store, _dir) = create_test_store();
+    setup_test_data(&store);
+
+    let describe = |rql: &str| -> Vec<String> {
+        let result = store.execute_rql(&Query::parse(rql).unwrap()).unwrap();
+        let steps = result.explain.unwrap().steps;
+        steps.into_iter().map(|step| step.description).collect()
+    };
+
+    let grouped = describe(
+        "EXPLAIN SELECT COUNT(*), AVG(metadata.value) FROM legal GROUP BY metadata.author",
+    );
+    assert!(grouped.contains(&"Group by metadata.author".to_string()));
+    assert!(grouped.contains(&"Compute COUNT(*), AVG(metadata.value)".to_string()));
+
+    let sorted = describe("EXPLAIN SELECT * FROM legal ORDER BY metadata.author DESC");
+    assert!(sorted.contains(&"Sort by metadata.author DESC".to_string()));
+}
+
+#[test]
 fn test_execute_group_by() {
     let (store, _dir) = create_test_store();
     setup_test_data(&store);
@@ -991,4 +1012,66 @@ fn test_execute_group_by() {
     for agg in &aggs {
         assert!(agg.group_key.is_some());
     }
+}
+
+#[test]
+fn test_group_by_keeps_groups_with_missing_fields_apart() {
+    let (store, _dir) = create_test_store();
+    let table = Table::with_id("notes".to_string(), "notes".to_string());
+    store.insert_table(&table).unwrap();
+    for field in ["owner", "reviewer"] {
+        let mut doc = Document::new(field.to_string(), "notes");
+        doc.set_metadata(field, serde_json::json!("Ada"));
+        store.insert_document(&doc).unwrap();
+    }
+
+    let query =
+        Query::parse("SELECT COUNT(*) FROM notes GROUP BY metadata.owner, metadata.reviewer")
+            .unwrap();
+    let mut keys: Vec<_> = store
+        .execute_rql(&query)
+        .unwrap()
+        .aggregates
+        .unwrap()
+        .into_iter()
+        .map(|agg| serde_json::to_string(&agg.group_key.unwrap()).unwrap())
+        .collect();
+    keys.sort();
+
+    assert_eq!(
+        keys,
+        [
+            r#"[["metadata.owner","Ada"],["metadata.reviewer",null]]"#,
+            r#"[["metadata.owner",null],["metadata.reviewer","Ada"]]"#,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_explain_reason_builds_plan_without_calling_llm() {
+    use crate::llm::MockReasoner;
+    use std::sync::Arc;
+
+    let (store, _dir) = create_test_store();
+    setup_test_data(&store);
+    let store = Arc::new(store);
+    let reasoner = Arc::new(MockReasoner::new());
+
+    let query = Query::parse("EXPLAIN SELECT * FROM legal REASON 'Who signed the NDA?'").unwrap();
+    let direct = store
+        .execute_rql_async(&query, None, reasoner.clone())
+        .await
+        .unwrap();
+    let streamed = store
+        .execute_rql_async_with_progress(&query, None, reasoner.clone(), None)
+        .await
+        .unwrap();
+
+    for result in [direct, streamed] {
+        let plan = result.explain.expect("EXPLAIN should return a plan");
+        assert!(plan.steps.iter().any(|s| s.step_type == "LLMReason"));
+        assert!(result.documents.is_empty());
+        assert!(result.trace_id.is_none());
+    }
+    assert!(reasoner.get_call_log().is_empty());
 }

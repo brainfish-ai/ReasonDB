@@ -1,10 +1,10 @@
 import { createContext, type RefObject } from 'react'
 import type * as MonacoTypes from 'monaco-editor'
+import type { MonacoApi } from '@/lib/monaco'
 
-type Monaco = typeof MonacoTypes
 
 export interface MonacoContextValue {
-  monaco: Monaco | null
+  monaco: MonacoApi | null
   editor: MonacoTypes.editor.IStandaloneCodeEditor | null
   isReady: boolean
   attachTo: (containerRef: RefObject<HTMLDivElement | null>, modelId: string) => void

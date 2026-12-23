@@ -1,7 +1,7 @@
-import { useState, useMemo, useRef, useCallback } from 'react'
+import { useState, useMemo, useRef, useCallback, useEffect } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
+import { CaretDown, CaretRight } from '@phosphor-icons/react'
 import { cn } from '@/lib/utils'
-import { palette } from '@/lib/monaco-theme'
 
 export interface SyntaxViewerProps {
   content: string
@@ -10,21 +10,23 @@ export interface SyntaxViewerProps {
   className?: string
   maxHeight?: string
   onLineClick?: (lineNumber: number) => void
+  /** 1-based line to mark and scroll into view. */
+  highlightedLine?: number | null
 }
 
 interface Token {
   text: string
-  color: string
+  className: string
 }
 
 const JSON_PATTERNS: [RegExp, string][] = [
-  [/^("(?:[^"\\]|\\.)*"\s*:)/, palette.blue],
-  [/^("(?:[^"\\]|\\.)*")/, palette.green],
-  [/^(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/, palette.peach],
-  [/^(true|false)/, palette.peach],
-  [/^(null)/, palette.overlay0],
-  [/^([{}[\],])/, palette.overlay1],
-  [/^(:)/, palette.overlay1],
+  [/^("(?:[^"\\]|\\.)*"\s*:)/, 'text-blue'],
+  [/^("(?:[^"\\]|\\.)*")/, 'text-green'],
+  [/^(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/, 'text-peach'],
+  [/^(true|false)/, 'text-peach'],
+  [/^(null)/, 'text-overlay-0'],
+  [/^([{}[\],])/, 'text-overlay-1'],
+  [/^(:)/, 'text-overlay-1'],
   [/^(\s+)/, ''],
 ]
 
@@ -34,17 +36,17 @@ function tokenizeLine(line: string): Token[] {
 
   while (remaining.length > 0) {
     let matched = false
-    for (const [pattern, color] of JSON_PATTERNS) {
+    for (const [pattern, className] of JSON_PATTERNS) {
       const m = remaining.match(pattern)
       if (m) {
-        tokens.push({ text: m[1], color })
+        tokens.push({ text: m[1], className })
         remaining = remaining.slice(m[1].length)
         matched = true
         break
       }
     }
     if (!matched) {
-      tokens.push({ text: remaining[0], color: palette.text })
+      tokens.push({ text: remaining[0], className: 'text-text' })
       remaining = remaining.slice(1)
     }
   }
@@ -61,6 +63,7 @@ export function SyntaxViewer({
   className,
   maxHeight,
   onLineClick,
+  highlightedLine,
 }: SyntaxViewerProps) {
   const parentRef = useRef<HTMLDivElement>(null)
   const lines = useMemo(() => content.split('\n'), [content])
@@ -111,6 +114,14 @@ export function SyntaxViewer({
     overscan: 20,
   })
 
+  useEffect(() => {
+    if (!highlightedLine) return
+    const index = visibleLineIndices.indexOf(highlightedLine - 1)
+    if (index >= 0) virtualizer.scrollToIndex(index, { align: 'auto' })
+    // Only a new target should scroll, not folding or a resize.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highlightedLine])
+
   const toggleFold = useCallback((lineIndex: number) => {
     setCollapsedRanges((prev) => {
       const next = new Set(prev)
@@ -136,14 +147,12 @@ export function SyntaxViewer({
     <div
       ref={parentRef}
       className={cn(
-        'overflow-auto font-mono text-[13px] leading-[20px]',
+        'overflow-auto bg-base py-2 font-mono text-[12.5px] leading-5 text-text',
         className,
       )}
       style={{
         maxHeight: maxHeight ?? '100%',
         height: '100%',
-        background: palette.base,
-        color: palette.text,
       }}
     >
       <div
@@ -171,25 +180,32 @@ export function SyntaxViewer({
                 height: `${virtualRow.size}px`,
                 transform: `translateY(${virtualRow.start}px)`,
               }}
-              className="flex hover:bg-white/3"
+              className={cn(
+                'flex',
+                highlightedLine === lineIdx + 1 ? 'bg-selected' : onLineClick && 'hover:bg-surface-0',
+              )}
               onClick={() => onLineClick?.(lineIdx + 1)}
             >
               {lineNumbers && (
                 <span
-                  className="shrink-0 text-right pr-3 pl-2 select-none"
-                  style={{ width: gutterWidth, color: palette.surface2 }}
+                  className="box-content shrink-0 select-none pl-2 pr-2 text-right text-overlay-0"
+                  style={{ width: gutterWidth }}
                 >
                   {lineIdx + 1}
                 </span>
               )}
-              <span className="shrink-0 w-4 select-none text-center" style={{ color: palette.overlay0 }}>
+              <span className="w-5 shrink-0 select-none">
                 {isFoldable && (
                   <button
                     onClick={(e) => { e.stopPropagation(); toggleFold(lineIdx) }}
-                    className="hover:text-white transition-colors w-full"
+                    className="focus-inset flex h-full w-full items-center justify-center text-overlay-0 hover:text-text"
                     aria-label={isCollapsed ? 'Expand' : 'Collapse'}
                   >
-                    {isCollapsed ? '▸' : '▾'}
+                    {isCollapsed ? (
+                      <CaretRight size={10} weight="bold" aria-hidden="true" />
+                    ) : (
+                      <CaretDown size={10} weight="bold" aria-hidden="true" />
+                    )}
                   </button>
                 )}
               </span>
@@ -197,12 +213,10 @@ export function SyntaxViewer({
                 {tokens ? (
                   <>
                     {tokens.map((tok, i) => (
-                      tok.color
-                        ? <span key={i} style={{ color: tok.color }}>{tok.text}</span>
-                        : <span key={i}>{tok.text}</span>
+                      <span key={i} className={tok.className}>{tok.text}</span>
                     ))}
                     {isCollapsed && (
-                      <span style={{ color: palette.overlay0 }}> ... </span>
+                      <span className="text-overlay-0"> … </span>
                     )}
                   </>
                 ) : (

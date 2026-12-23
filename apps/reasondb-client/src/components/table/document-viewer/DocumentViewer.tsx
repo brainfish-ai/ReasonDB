@@ -12,16 +12,14 @@ import { JsonDetailSidebar } from '../JsonDetailSidebar'
 import { AddDocumentDialog } from '../AddDocumentDialog'
 import { EditDocumentDialog } from '../EditDocumentDialog'
 import type { Document } from '@/stores/tableStore'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '@/components/ui/Dialog'
-import { Button } from '@/components/ui/Button'
-import { createClient } from '@/lib/api'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import type { MenuAction } from '@/components/ui/Menu'
+import { useFilterStore } from '@/stores/filterStore'
+import { useTableStore } from '@/stores/tableStore'
+import { createClientFromConnection } from '@/lib/api'
+import { downloadCsv } from '@/lib/csv'
+import { notifyDocumentsChanged } from '@/lib/data-events'
+
 
 import { useDocuments, useColumnDetection, useDocumentFilter } from './hooks'
 
@@ -33,21 +31,25 @@ import {
   LoadingState,
   EmptyState,
   ErrorState,
+  NoMatchesState,
   NoTableState,
   RecordSidebar,
 } from './components'
 
 import { createColumns } from './columns'
 
+import { NARROW_SCREEN, useMediaQuery } from '@/hooks/useMediaQuery'
 import type { ViewMode, SelectedCellData, DocumentViewerProps } from './types'
 
+const EXPORT_COLUMNS = ['id', 'title', 'total_nodes', 'tags', 'metadata', 'created_at']
+
 export function DocumentViewer({ tableId }: DocumentViewerProps) {
+  const isNarrow = useMediaQuery(NARROW_SCREEN)
   const [viewMode, setViewMode] = useState<ViewMode>('table')
   const [sorting, setSorting] = useState<SortingState>([])
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [selectedCell, setSelectedCell] = useState<SelectedCellData | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Document | null>(null)
-  const [isDeleting, setIsDeleting] = useState(false)
   const [showAddDocument, setShowAddDocument] = useState(false)
   const [editTarget, setEditTarget] = useState<Document | null>(null)
 
@@ -84,22 +86,7 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
     [selectDocument, selectedDocumentId]
   )
 
-  // Load document content for the "nodes" column button — now just selects row
-  const handleLoadContent = useCallback(
-    async (documentId: string, _documentTitle: string) => {
-      selectDocument(documentId)
-    },
-    [selectDocument]
-  )
-
-  const columns = useMemo(
-    () =>
-      createColumns({
-        onSelectCell: setSelectedCell,
-        onLoadContent: handleLoadContent,
-      }),
-    [handleLoadContent]
-  )
+  const columns = useMemo(() => createColumns({ onSelectCell: setSelectedCell }), [])
 
   const table = useReactTable({
     data: filteredDocuments,
@@ -116,12 +103,7 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
     async (column: string): Promise<string[]> => {
       if (!activeConnection || !tableId) return []
       try {
-        const client = createClient({
-          host: activeConnection.host,
-          port: activeConnection.port,
-          apiKey: activeConnection.apiKey,
-          useSsl: activeConnection.ssl,
-        })
+        const client = createClientFromConnection(activeConnection)
         const response = await client.getColumnValues(tableId, column)
         return response.values.map((v) => v.value)
       } catch {
@@ -131,50 +113,31 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
     [activeConnection, tableId]
   )
 
-  const handleSearch = useCallback(
-    async (searchText: string) => {
-      if (!activeConnection || !tableId || !searchText.trim()) {
-        fetchDocuments()
-        return
-      }
-    },
-    [activeConnection, tableId, fetchDocuments]
-  )
-
   const handleCopyDocument = useCallback(async (doc: Document) => {
     await navigator.clipboard.writeText(JSON.stringify(doc.data, null, 2))
     setCopiedId(doc.id)
     setTimeout(() => setCopiedId(null), 2000)
   }, [])
 
-  const handleDeleteDocument = useCallback((doc: Document) => {
-    setDeleteTarget(doc)
-  }, [])
+  const clearFilter = useFilterStore((state) => state.clearFilter)
+  const tableName = useTableStore((state) => state.tables.find((t) => t.id === tableId)?.name)
 
-  const confirmDelete = useCallback(async () => {
-    if (!deleteTarget || !activeConnection) return
-    setIsDeleting(true)
-    try {
-      const client = createClient({
-        host: activeConnection.host,
-        port: activeConnection.port,
-        apiKey: activeConnection.apiKey,
-        useSsl: activeConnection.ssl,
-      })
-      await client.deleteDocument(deleteTarget.id)
-      setDeleteTarget(null)
-      fetchDocuments(true)
-    } catch (error) {
-      console.error('Failed to delete document:', error)
-      alert(error instanceof Error ? error.message : 'Failed to delete document')
-    } finally {
-      setIsDeleting(false)
-    }
-  }, [deleteTarget, activeConnection, fetchDocuments])
+  const handleExport = () => {
+    downloadCsv(tableName ?? 'documents', EXPORT_COLUMNS, filteredDocuments.map((doc) => doc.data))
+  }
 
-  const handleEditDocument = useCallback((doc: Document) => {
-    setEditTarget(doc)
-  }, [])
+  const deleteDocument = async (doc: Document) => {
+    if (!activeConnection || !tableId) return
+    await createClientFromConnection(activeConnection).deleteDocument(doc.id)
+    if (selectedDocumentId === doc.id) selectDocument(null)
+    notifyDocumentsChanged(tableId)
+  }
+
+  const getDocumentActions = (doc: Document): MenuAction[] => [
+    { label: 'Copy as JSON', onSelect: () => void handleCopyDocument(doc) },
+    { label: 'Edit', onSelect: () => setEditTarget(doc) },
+    { label: 'Delete', onSelect: () => setDeleteTarget(doc), destructive: true, separated: true },
+  ]
 
   if (!tableId) {
     return <NoTableState />
@@ -183,43 +146,42 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
   const showRecordSidebar = selectedDocument !== null && activeConnection !== undefined
 
   return (
-    <div className="flex h-full bg-base">
+    <div className="relative flex h-full bg-base">
       <Group orientation="horizontal" className="flex-1">
-        {/* Left panel — table list */}
-        <Panel defaultSize={showRecordSidebar ? 55 : 100} minSize={30}>
+        <Panel defaultSize={showRecordSidebar && !isNarrow ? '55%' : '100%'} minSize="30%">
           <div className="flex flex-col h-full min-w-0">
             <Toolbar
               columns={detectedColumns}
-              tableId={tableId}
               valueFetcher={valueFetcher}
               viewMode={viewMode}
               isLoading={isLoadingDocuments}
               onViewModeChange={setViewMode}
               onRefresh={() => fetchDocuments(true)}
-              onSearch={handleSearch}
+              onExport={handleExport}
+              exportCount={filteredDocuments.length}
               onAddDocument={() => setShowAddDocument(true)}
             />
 
-            <FilterBuilder columns={detectedColumns} onApply={() => {}} />
+            <FilterBuilder columns={detectedColumns} />
 
             {documentsError && (
-              <ErrorState message={documentsError} onRetry={fetchDocuments} />
+              <ErrorState message={documentsError} onRetry={() => fetchDocuments(true)} />
             )}
 
             <div className="flex-1 min-h-0 overflow-auto">
-              {isLoadingDocuments ? (
+              {isLoadingDocuments && documents.length === 0 ? (
                 <LoadingState />
               ) : documents.length === 0 ? (
-                <EmptyState onAddDocument={() => setShowAddDocument(true)} />
+                !documentsError && <EmptyState onAddDocument={() => setShowAddDocument(true)} />
+              ) : filteredDocuments.length === 0 ? (
+                <NoMatchesState onClear={clearFilter} />
               ) : viewMode === 'table' ? (
                 <TableView
                   table={table}
                   selectedDocumentId={selectedDocumentId}
                   copiedId={copiedId}
                   onSelectDocument={handleRowClick}
-                  onCopyDocument={handleCopyDocument}
-                  onEditDocument={handleEditDocument}
-                  onDeleteDocument={handleDeleteDocument}
+                  getActions={getDocumentActions}
                 />
               ) : (
                 <JsonView
@@ -235,18 +197,16 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
                 table={table}
                 totalDocuments={totalDocuments}
                 filteredCount={filteredDocuments.length}
-                pageSize={pageSize}
                 isFiltered={isFiltered}
               />
             )}
           </div>
         </Panel>
 
-        {/* Right panel — record detail sidebar */}
-        {showRecordSidebar && (
+        {showRecordSidebar && !isNarrow && (
           <>
-            <Separator className="w-1 bg-border hover:bg-primary/50 transition-colors cursor-col-resize" />
-            <Panel defaultSize={45} minSize={25}>
+            <Separator className="relative w-px cursor-col-resize bg-border transition-colors duration-100 before:absolute before:-inset-x-1 before:inset-y-0 before:z-10 before:content-[''] hover:bg-primary" />
+            <Panel defaultSize="45%" minSize="25%">
               <RecordSidebar
                 document={selectedDocument}
                 connection={activeConnection}
@@ -257,7 +217,16 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
         )}
       </Group>
 
-      {/* JSON Detail Sidebar — for metadata cell click */}
+      {showRecordSidebar && isNarrow && (
+        <div className="absolute inset-0 z-20 bg-base">
+          <RecordSidebar
+            document={selectedDocument}
+            connection={activeConnection}
+            onClose={handleCloseRecordSidebar}
+          />
+        </div>
+      )}
+
       <JsonDetailSidebar
         isOpen={selectedCell !== null}
         onClose={() => setSelectedCell(null)}
@@ -279,37 +248,15 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
         document={editTarget}
       />
 
-      <Dialog
+      <ConfirmDialog
         open={deleteTarget !== null}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
+        onClose={() => setDeleteTarget(null)}
+        title={`Delete ${String(deleteTarget?.data.title || deleteTarget?.id)}?`}
+        confirmLabel="Delete document"
+        onConfirm={() => deleteDocument(deleteTarget!)}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete Document</DialogTitle>
-            <DialogDescription>
-              Are you sure you want to delete "
-              {String(deleteTarget?.data?.title ?? deleteTarget?.id)}"? This action cannot
-              be undone.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              onClick={() => setDeleteTarget(null)}
-              disabled={isDeleting}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={confirmDelete}
-              disabled={isDeleting}
-            >
-              {isDeleting ? 'Deleting...' : 'Delete'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        The document and its sections will be deleted. This cannot be undone.
+      </ConfirmDialog>
     </div>
   )
 }

@@ -1,13 +1,13 @@
 import { create } from 'zustand'
 import {
-  createClient,
+  createClientFromConnection,
   type IngestTextRequest,
   type IngestUrlRequest,
   type IngestResponse,
   type JobStatusResponse,
 } from '@/lib/api'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { useTableStore } from '@/stores/tableStore'
+import { notifyDocumentsChanged } from '@/lib/data-events'
 
 const POLL_INTERVAL_INITIAL_MS = 1000
 const POLL_INTERVAL_PROCESSING_MS = 4000
@@ -60,12 +60,7 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
     }
 
     try {
-      const client = createClient({
-        host: conn.host,
-        port: conn.port,
-        apiKey: conn.apiKey,
-        useSsl: conn.ssl,
-      })
+      const client = createClientFromConnection(conn)
 
       let result: JobStatusResponse
       if (job.mode === 'text') {
@@ -89,14 +84,9 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
   function startPolling(
     localId: string,
     serverJobId: string,
-    conn: { host: string; port: number; apiKey?: string; ssl?: boolean },
+    conn: { host: string; port: number; basePath?: string; apiKey?: string; ssl: boolean },
   ) {
-    const client = createClient({
-      host: conn.host,
-      port: conn.port,
-      apiKey: conn.apiKey,
-      useSsl: conn.ssl,
-    })
+    const client = createClientFromConnection(conn)
 
     let isProcessing = false
 
@@ -123,7 +113,8 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
             completedAt: Date.now(),
           })
           const job = get().jobs.find(j => j.id === localId)
-          if (job) refreshAfterIngestion(job.tableId)
+          client.clearCache()
+          if (job) notifyDocumentsChanged(job.tableId)
           scheduleAutoDismiss(localId)
         } else if (status.status === 'failed') {
           stopPolling(localId)
@@ -143,7 +134,7 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
           stopPolling(localId)
           updateJob(localId, {
             status: 'error',
-            error: 'Job lost — server may have restarted',
+            error: 'Job lost. Server may have restarted.',
             completedAt: Date.now(),
           })
           return
@@ -156,7 +147,7 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
           stopPolling(localId)
           updateJob(localId, {
             status: 'error',
-            error: 'Server unreachable — connection lost',
+            error: 'Server unreachable. Connection lost.',
             completedAt: Date.now(),
           })
         } else {
@@ -175,14 +166,6 @@ export const useIngestionStore = create<IngestionState>((set, get) => {
       pollingTimers.delete(localId)
     }
     pollFailureCounts.delete(localId)
-  }
-
-  function refreshAfterIngestion(tableId: string) {
-    const { selectedTableId } = useTableStore.getState()
-    if (selectedTableId === tableId) {
-      window.dispatchEvent(new CustomEvent('reasondb:documents-changed', { detail: { tableId } }))
-    }
-    window.dispatchEvent(new CustomEvent('reasondb:tables-changed'))
   }
 
   function scheduleAutoDismiss(jobId: string) {

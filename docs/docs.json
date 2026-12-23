@@ -46,7 +46,8 @@
             "pages": [
               "guides/configuration",
               "guides/authentication",
-              "guides/rate-limiting"
+              "guides/rate-limiting",
+              "guides/hosted-web-client"
             ]
           },
           {

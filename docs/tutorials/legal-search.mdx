@@ -284,7 +284,7 @@ REASON 'What are the payment terms and what happens if payment is late?'
 
 ```sql
 -- Count contracts by type
-SELECT COUNT(*) AS count, metadata.contract_type
+SELECT COUNT(*) AS total
 FROM contracts
 GROUP BY metadata.contract_type
 ```

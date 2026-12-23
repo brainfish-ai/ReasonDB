@@ -197,7 +197,7 @@ SELECT * FROM books SEARCH 'quantum computing'
     "id": "doc_1",
     "title": "The Quantum Garden",
     "score": 8.5,
-    "highlights": ["...way to grow <b>quantum</b> <b>computers</b> organically..."]
+    "highlights": ["...way to grow quantum computers organically..."]
   }],
   "total_count": 1,
   "execution_time_ms": 23
@@ -278,7 +278,7 @@ SELECT COUNT(*) FROM books
 Count books per author:
 
 ```sql
-SELECT COUNT(*) AS book_count, metadata.author FROM books GROUP BY metadata.author
+SELECT COUNT(*) AS book_count FROM books GROUP BY metadata.author
 ```
 
 **Response:**
@@ -433,7 +433,7 @@ Test your RQL skills with these exercises:
 
   <Accordion title="Challenge 4: Get average pages per author">
     ```sql
-    SELECT AVG(metadata.pages) AS avg_pages, metadata.author FROM books GROUP BY metadata.author
+    SELECT AVG(metadata.pages) AS avg_pages FROM books GROUP BY metadata.author
     ```
   </Accordion>
 

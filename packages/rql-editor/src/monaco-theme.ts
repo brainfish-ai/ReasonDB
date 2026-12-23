@@ -5,26 +5,26 @@ import type { Monaco } from '@monaco-editor/react'
  * All Monaco instances should reference this instead of defining their own.
  */
 export const palette = {
-  base: '#09090b',
-  mantle: '#0c0c0e',
-  crust: '#050507',
-  surface0: '#18181b',
-  surface1: '#27272a',
-  surface2: '#3f3f46',
-  overlay0: '#a1a1aa',
-  overlay1: '#d4d4d8',
-  text: '#fafafa',
-  mauve: '#a78bfa',
+  base: '#0b0f14',
+  mantle: '#0f1620',
+  crust: '#070a0e',
+  surface0: '#151e29',
+  surface1: '#1f2a38',
+  surface2: '#334155',
+  overlay0: '#94a3b8',
+  overlay1: '#cbd5e1',
+  text: '#f1f5f9',
+  mauve: '#60a5fa',
   red: '#f87171',
-  peach: '#fdba74',
-  yellow: '#fde047',
-  green: '#4ade80',
-  teal: '#5eead4',
+  peach: '#fbbf24',
+  yellow: '#f59e0b',
+  green: '#34d399',
+  teal: '#2dd4bf',
   sky: '#38bdf8',
-  sapphire: '#22d3ee',
-  blue: '#60a5fa',
-  lavender: '#c4b5fd',
-  pink: '#f9a8d4',
+  sapphire: '#60a5fa',
+  blue: '#3b82f6',
+  lavender: '#93c5fd',
+  pink: '#fbbf24',
 } as const
 
 export const THEME_NAME = 'reasondb-dark'
@@ -57,7 +57,7 @@ export const editorColors: Record<string, string> = {
   'editorIndentGuide.background1': palette.surface1,
   'editorIndentGuide.activeBackground1': palette.surface2,
   'editorBracketMatch.background': palette.surface2 + '40',
-  'editorBracketMatch.border': '#FA5053',
+  'editorBracketMatch.border': palette.green,
   'editor.foldBackground': palette.surface0 + '40',
   'scrollbar.shadow': palette.crust,
   'scrollbarSlider.background': palette.surface2 + '80',
@@ -74,11 +74,32 @@ export const editorColors: Record<string, string> = {
   'editorBracketHighlight.foreground6': palette.mauve,
 }
 
+export const lightEditorColors: Record<string, string> = {
+  'editor.background': '#ffffff',
+  'editor.foreground': '#0f172a',
+  'editor.lineHighlightBackground': '#f7f9fb',
+  'editor.selectionBackground': '#cfe0fc',
+  'editor.inactiveSelectionBackground': '#e2e8f0',
+  'editor.selectionHighlightBackground': '#e2e8f0',
+  'editorLineNumber.foreground': '#526071',
+  'editorLineNumber.activeForeground': '#0f172a',
+  'editorCursor.foreground': '#0f172a',
+  'editorIndentGuide.background1': '#e2e8f0',
+  'editorIndentGuide.activeBackground1': '#526071',
+  'editorBracketMatch.background': '#e2e8f0',
+  'editorBracketMatch.border': '#526071',
+  'editorGutter.background': '#ffffff',
+  'editorWidget.background': '#ffffff',
+  'editorWidget.foreground': '#0f172a',
+  'editorWidget.border': '#e2e8f0',
+  'scrollbar.shadow': '#00000000',
+}
+
 let themeInitialized = false
 
 /**
  * Registers the `reasondb-dark` theme with Monaco.
- * Safe to call multiple times — only registers once per page load.
+ * Safe to call multiple times. It only registers once per page load.
  */
 export function ensureTheme(monaco: Monaco): void {
   if (themeInitialized) return

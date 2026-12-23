@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -10,13 +10,13 @@ import {
 import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
 import { Label } from '@/components/ui/Label'
-import { Key, CircleNotch, WarningCircle } from '@phosphor-icons/react'
+import { RememberKeyField } from '@/components/connection/RememberKeyField'
 
 interface ApiKeyPromptDialogProps {
   open: boolean
   connectionName: string
-  /** Called with the submitted key; return false to show a validation error */
-  onSubmit: (apiKey: string) => Promise<boolean>
+  /** Called with the submitted key and remember preference; return false to show an error. */
+  onSubmit: (apiKey: string, remember: boolean) => Promise<boolean>
   onCancel: () => void
 }
 
@@ -27,80 +27,72 @@ export function ApiKeyPromptDialog({
   onCancel,
 }: ApiKeyPromptDialogProps) {
   const [apiKey, setApiKey] = useState('')
+  const [remember, setRemember] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | undefined>()
 
-  // Reset state when dialog opens
   useEffect(() => {
-    if (open) {
-      setApiKey('')
-      setError(null)
-      setLoading(false)
-    }
+    if (!open) return
+    setApiKey('')
+    setRemember(false)
+    setError(undefined)
+    setLoading(false)
   }, [open])
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault()
     if (!apiKey.trim()) {
-      setError('API key is required')
+      setError('Enter an API key')
       return
     }
 
     setLoading(true)
-    setError(null)
-
+    setError(undefined)
     try {
-      const ok = await onSubmit(apiKey.trim())
-      if (!ok) {
-        setError('Invalid API key — authentication failed')
-      }
+      const accepted = await onSubmit(apiKey.trim(), remember)
+      if (!accepted) setError('The server rejected this key')
     } catch {
-      setError('Connection error — please check the key and try again')
+      setError('Could not reach the server. Try again.')
     } finally {
       setLoading(false)
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={(v) => { if (!v) onCancel() }}>
-      <DialogContent className="sm:max-w-md">
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel() }}>
+      <DialogContent className="sm:max-w-[400px]">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Key size={18} weight="duotone" className="text-blue" />
-            Authentication Required
-          </DialogTitle>
+          <DialogTitle>Enter an API key</DialogTitle>
           <DialogDescription>
-            <strong>{connectionName}</strong> requires an API key. Enter your key to connect.
+            <span className="font-medium text-text">{connectionName}</span> requires one to connect.
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4 py-2">
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div className="space-y-1.5">
-            <Label htmlFor="api-key-input">API Key</Label>
+            <Label htmlFor="api-key-input">API key</Label>
             <Input
               id="api-key-input"
               type="password"
-              placeholder="Enter your API key…"
               value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
+              onChange={(e) => {
+                setApiKey(e.target.value)
+                setError(undefined)
+              }}
+              className="font-mono text-[13px]"
+              autoComplete="off"
               autoFocus
-              disabled={loading}
+              error={error}
             />
           </div>
 
-          {error && (
-            <div className="flex items-center gap-2 text-sm text-red rounded-md bg-red/10 px-3 py-2">
-              <WarningCircle size={16} weight="fill" className="shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
+          <RememberKeyField id="prompt-remember-key" checked={remember} onChange={setRemember} disabled={loading} />
 
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={onCancel} disabled={loading}>
+          <DialogFooter className="pt-1">
+            <Button type="button" variant="outline" onClick={onCancel} disabled={loading}>
               Cancel
             </Button>
-            <Button type="submit" disabled={loading || !apiKey.trim()}>
-              {loading && <CircleNotch size={14} className="mr-1.5 animate-spin" />}
+            <Button type="submit" loading={loading}>
               Connect
             </Button>
           </DialogFooter>
