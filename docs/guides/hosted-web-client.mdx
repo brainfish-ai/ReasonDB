@@ -55,8 +55,8 @@ The CORS layer wraps the authentication middleware so `OPTIONS` preflight reques
 
 - **No relay server**: Requests go straight from the user's browser to the target ReasonDB server.
 - **Session-only keys by default**: API keys are stored in `sessionStorage` and cleared when the browser tab closes.
-- **Explicit persistent storage**: Users can opt into **Remember key in this browser**, which stores that connection's key in `localStorage` on the same device. Unchecking the toggle deletes the copy from `localStorage` and moves it back to `sessionStorage`.
-- **Profiles without secrets**: Connection names, URLs, colors, and groups are stored in `localStorage` under `reasondb-connections`, with `apiKey` always stripped before persistence.
+- **Explicit persistent storage**: Users can opt into **Remember key in this browser**, which stores that connection's key in `localStorage` on the same device. Unchecking it deletes the copy from `localStorage` and moves it back to `sessionStorage`.
+- **Profiles without secrets**: Connection names, URLs, and groups are stored in `localStorage` under `reasondb-connections`, with `apiKey` always stripped before persistence.
 - **No referrer leakage**: Deployment headers set `Referrer-Policy: no-referrer` so external asset requests do not receive page metadata.
 
 ### Mixed content (HTTPS client to HTTP server)
