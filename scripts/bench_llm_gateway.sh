@@ -208,12 +208,18 @@ run_one() {
   local cache="$INGEST_CACHE_DIR/$(echo "$model" | tr '/' '_')${gap_tag}"
   local reused=0
   local ing_metrics=""
-  if [[ "${SKIP_INGEST:-0}" == "1" && -f "$cache/reasondb.redb" && -f "$cache/ingest.json" ]]; then
+  # Tantivy lives beside the redb as `{stem}_search_index/` (e.g. reasondb_search_index).
+  # SKIP_INGEST must restore it too — copying only reasondb.redb leaves BM25 empty
+  # (Dec 14 cell A: every query had top_bm25=0.00 and expansion fired 49/68 times).
+  local search_idx_name="reasondb_search_index"
+  if [[ "${SKIP_INGEST:-0}" == "1" && -f "$cache/reasondb.redb" && -f "$cache/ingest.json" && -d "$cache/$search_idx_name" ]]; then
     echo "==> Reusing cached ingest for $model gap=$gap from $cache"
     cleanup || true
     rm -rf "$DB_DIR/data"
     mkdir -p "$DB_DIR/data"
     cp "$cache/reasondb.redb" "$DB_DIR/data/reasondb.redb"
+    rm -rf "$DB_DIR/data/$search_idx_name"
+    cp -a "$cache/$search_idx_name" "$DB_DIR/data/$search_idx_name"
     cp "$cache/ingest.json" "$ing_out"
     if [[ -f "$cache/ingest_metrics.json" ]]; then
       ing_metrics="$DB_DIR/mi-$tag.json"
@@ -222,6 +228,9 @@ run_one() {
     start_server "$model" "$cascade" keep
     reused=1
   else
+    if [[ "${SKIP_INGEST:-0}" == "1" && -f "$cache/reasondb.redb" && ! -d "$cache/$search_idx_name" ]]; then
+      echo "==> Cached ingest for $model gap=$gap is missing $search_idx_name; re-ingesting" >&2
+    fi
     start_server "$model" "$cascade"
     python3 "$HELPER" ingest "$BASE_URL" "$TABLE" "$ROOT/tutorials/data/insurance" markdown_aware true >"$ing_out"
     if [[ "${SAVE_INGEST:-1}" == "1" ]]; then
@@ -232,6 +241,12 @@ run_one() {
       cleanup || true
       mkdir -p "$cache"
       cp "$DB_DIR/data/reasondb.redb" "$cache/reasondb.redb"
+      rm -rf "$cache/$search_idx_name"
+      if [[ -d "$DB_DIR/data/$search_idx_name" ]]; then
+        cp -a "$DB_DIR/data/$search_idx_name" "$cache/$search_idx_name"
+      else
+        echo "==> WARNING: expected $DB_DIR/data/$search_idx_name after ingest; cache will not be reusable with SKIP_INGEST" >&2
+      fi
       cp "$ing_out" "$cache/ingest.json"
       cp "$ing_metrics" "$cache/ingest_metrics.json"
       start_server "$model" "$cascade" keep

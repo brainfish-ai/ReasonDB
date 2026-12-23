@@ -1,10 +1,15 @@
 //! Gap-driven alias mining for ingest.
 //!
 //! After a document is summarized and BM25-indexed, optionally probe each leaf
-//! section with synthetic lay-term questions. When retrieval fails to surface
-//! the source section in the top-k, ask the LLM for short bridging aliases and
-//! merge them into the existing `aliases` attribute (same storage/indexing as
-//! summary aliases from `REASONDB_INGEST_ALIASES`).
+//! section with synthetic lay-term questions. When BM25 fails to surface the
+//! source section in a candidate pool (a true lexical/vocabulary miss), ask the
+//! LLM for short bridging aliases and merge a filtered subset into the existing
+//! `aliases` attribute (same storage/indexing as summary aliases from
+//! `REASONDB_INGEST_ALIASES`).
+//!
+//! Filters keep aliases high-signal: novelty against title/summary/body, per-node
+//! caps, and rejection of high document-frequency / generic terms that pollute
+//! BM25 and hurt out-of-corpus abstention.
 //!
 //! The question generator sees only section title + body text — never eval
 //! fixtures or gold questions.
@@ -17,8 +22,8 @@ use tracing::{debug, info, warn};
 use crate::error::Result;
 use crate::llm::ReasoningEngine;
 use crate::model::PageNode;
+use crate::query_filter::extract_query_terms;
 use crate::reason_config::{ReasonRetrievalConfig, ALIASES_ATTR_KEY};
-use crate::rerank::{shared_reranker, RerankCandidate};
 use crate::store::NodeStore;
 use crate::text_index::{NodeIndexEntry, TextIndex};
 
@@ -26,10 +31,12 @@ use crate::text_index::{NodeIndexEntry, TextIndex};
 const GAP_BATCH_SIZE: usize = 8;
 /// Max chars of section body sent to the LLM (title is separate).
 const SECTION_TEXT_CHARS: usize = 2000;
-/// BM25 candidate pool before rerank (multiple of top-k).
-const BM25_CANDIDATE_MULT: usize = 4;
 /// Max in-flight LLM batch calls per phase (question gen / alias gen).
 const GAP_LLM_CONCURRENCY: usize = 8;
+/// Reject aliases with more than this many whitespace-separated tokens.
+const MAX_ALIAS_TOKENS: usize = 6;
+/// Reject single-token aliases shorter than this (after trim).
+const MIN_SINGLE_TOKEN_CHARS: usize = 4;
 
 /// Counters for gap-driven alias mining (logged + Prometheus).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,6 +46,8 @@ pub struct GapAliasStats {
     pub aliases_added: usize,
     pub nodes_probed: usize,
     pub nodes_with_gaps: usize,
+    /// Leaves skipped for being below `gap_min_section_chars`.
+    pub nodes_skipped_short: usize,
 }
 
 impl GapAliasStats {
@@ -49,6 +58,7 @@ impl GapAliasStats {
         self.aliases_added += other.aliases_added;
         self.nodes_probed += other.nodes_probed;
         self.nodes_with_gaps += other.nodes_with_gaps;
+        self.nodes_skipped_short += other.nodes_skipped_short;
     }
 }
 
@@ -72,24 +82,50 @@ pub async fn mine_gap_aliases<R: ReasoningEngine>(
     reasoner.usage_set_phase("ingest");
 
     let nodes = store.get_nodes_for_document(document_id)?;
-    let leaves: Vec<&PageNode> = nodes
+    let all_leaves: Vec<&PageNode> = nodes
         .iter()
         .filter(|n| n.is_leaf() && n.content.as_ref().is_some_and(|c| !c.trim().is_empty()))
         .collect();
 
+    let min_chars = config.gap_min_section_chars;
+    let mut skipped_short = 0usize;
+    let leaves: Vec<&PageNode> = all_leaves
+        .iter()
+        .copied()
+        .filter(|n| {
+            let len = n.content.as_deref().unwrap_or("").chars().count();
+            if len < min_chars {
+                skipped_short += 1;
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+
     if leaves.is_empty() {
-        debug!(document_id, "gap alias mining: no leaf nodes");
-        return Ok(GapAliasStats::default());
+        debug!(
+            document_id,
+            skipped_short, "gap alias mining: no eligible leaf nodes"
+        );
+        return Ok(GapAliasStats {
+            nodes_skipped_short: skipped_short,
+            ..Default::default()
+        });
     }
 
-    // node_id -> BM25/rerank text (title + summary + existing aliases + body)
-    let indexed_text: HashMap<String, String> = leaves
+    // node_id -> BM25 text (title + summary + existing aliases + body)
+    let indexed_text: HashMap<String, String> = all_leaves
         .iter()
         .map(|n| (n.id.clone(), leaf_index_text(n)))
         .collect();
 
+    // Stemmed-term document frequency across all leaves in this document.
+    let (term_df, leaf_count) = build_leaf_term_df(&all_leaves);
+
     let mut stats = GapAliasStats {
         nodes_probed: leaves.len(),
+        nodes_skipped_short: skipped_short,
         ..Default::default()
     };
 
@@ -151,10 +187,11 @@ pub async fn mine_gap_aliases<R: ReasoningEngine>(
         return Ok(stats);
     }
 
-    // --- Phase 2: probe retrieval; collect vocabulary gaps ---
+    // --- Phase 2: probe BM25; collect true vocabulary gaps (one trigger per node) ---
     // (node_id, title, body, failing_question)
     let mut gaps: Vec<(String, String, String, String)> = Vec::new();
     let mut nodes_with_gap: HashSet<String> = HashSet::new();
+    let bm25_pool = config.gap_bm25_pool.max(config.gap_top_k);
 
     for leaf in &leaves {
         let Some(questions) = questions_by_node.get(&leaf.id) else {
@@ -169,19 +206,15 @@ pub async fn mine_gap_aliases<R: ReasoningEngine>(
             .collect::<String>();
 
         for q in questions {
-            if section_in_top_k(
-                text_index,
-                &indexed_text,
-                q,
-                table_id,
-                &leaf.id,
-                config.gap_top_k,
-            ) {
+            if section_in_bm25_pool(text_index, q, table_id, &leaf.id, bm25_pool) {
                 continue;
             }
             stats.gaps_found += 1;
-            nodes_with_gap.insert(leaf.id.clone());
-            gaps.push((leaf.id.clone(), leaf.title.clone(), body.clone(), q.clone()));
+            // Only one alias-generation trigger per node keeps ingest LLM cost down
+            // and avoids stacking near-duplicate paraphrases from sibling questions.
+            if nodes_with_gap.insert(leaf.id.clone()) {
+                gaps.push((leaf.id.clone(), leaf.title.clone(), body.clone(), q.clone()));
+            }
         }
     }
     stats.nodes_with_gaps = nodes_with_gap.len();
@@ -239,7 +272,7 @@ pub async fn mine_gap_aliases<R: ReasoningEngine>(
         return Ok(stats);
     }
 
-    // --- Phase 4: persist merged aliases and re-index the document ---
+    // --- Phase 4: filter, persist merged aliases, and re-index the document ---
     let mut any_updated = false;
     for node in &nodes {
         let Some(new_aliases) = aliases_by_node.get(&node.id) else {
@@ -255,7 +288,23 @@ pub async fn mine_gap_aliases<R: ReasoningEngine>(
             .get(ALIASES_ATTR_KEY)
             .cloned()
             .unwrap_or_default();
-        let (merged, added) = merge_alias_strings(&existing, new_aliases);
+        let indexed = indexed_text
+            .get(&node.id)
+            .cloned()
+            .unwrap_or_else(|| leaf_index_text(&fresh));
+        let filtered = select_gap_aliases(
+            new_aliases,
+            &existing,
+            &indexed,
+            &term_df,
+            leaf_count,
+            config.gap_max_aliases_per_node,
+            config.gap_max_df_fraction,
+        );
+        if filtered.is_empty() {
+            continue;
+        }
+        let (merged, added) = merge_alias_strings(&existing, &filtered);
         if added == 0 {
             continue;
         }
@@ -279,6 +328,7 @@ pub async fn mine_gap_aliases<R: ReasoningEngine>(
         gaps = stats.gaps_found,
         aliases = stats.aliases_added,
         nodes_with_gaps = stats.nodes_with_gaps,
+        skipped_short = stats.nodes_skipped_short,
         "gap alias mining complete"
     );
 
@@ -314,6 +364,102 @@ pub fn merge_alias_strings(existing: &str, new_aliases: &[String]) -> (String, u
     (ordered.join(" | "), added)
 }
 
+/// Keep only novel, low-DF, short-phrase aliases — capped per node.
+///
+/// Rejects candidates that:
+/// - are empty, sentence-like, or ultra-short single tokens
+/// - are already present in `existing_attr` (case-insensitive)
+/// - have no stemmed terms outside title/summary/body/existing aliases
+/// - contain a content term whose leaf DF exceeds `max_df_fraction`
+pub fn select_gap_aliases(
+    candidates: &[String],
+    existing_attr: &str,
+    indexed_text: &str,
+    term_df: &HashMap<String, usize>,
+    leaf_count: usize,
+    max_aliases: usize,
+    max_df_fraction: f32,
+) -> Vec<String> {
+    if max_aliases == 0 || candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let mut seen_existing: HashSet<String> = existing_attr
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase())
+        .collect();
+    let indexed_terms: HashSet<String> = extract_query_terms(indexed_text).into_iter().collect();
+    let max_df = ((leaf_count as f32) * max_df_fraction.clamp(0.0, 1.0)).ceil() as usize;
+    let max_df = max_df.max(1);
+
+    let mut out: Vec<String> = Vec::new();
+    for alias in candidates {
+        if out.len() >= max_aliases {
+            break;
+        }
+        let trimmed = alias.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if !seen_existing.insert(key) {
+            continue;
+        }
+        if !alias_shape_ok(trimmed) {
+            continue;
+        }
+        let terms = extract_query_terms(trimmed);
+        if terms.is_empty() {
+            continue;
+        }
+        // At least one stemmed term must be novel vs already-indexed text.
+        if terms.iter().all(|t| indexed_terms.contains(t)) {
+            continue;
+        }
+        // Reject aliases that hitch onto corpus-wide / document-wide terms.
+        if terms
+            .iter()
+            .any(|t| term_df.get(t).copied().unwrap_or(0) > max_df)
+        {
+            continue;
+        }
+        out.push(trimmed.to_string());
+    }
+    out
+}
+
+/// Build stemmed-term → leaf-count DF for a document's leaves.
+pub fn build_leaf_term_df(leaves: &[&PageNode]) -> (HashMap<String, usize>, usize) {
+    let mut df: HashMap<String, usize> = HashMap::new();
+    for leaf in leaves {
+        let text = leaf_index_text(leaf);
+        let mut seen = HashSet::new();
+        for term in extract_query_terms(&text) {
+            if seen.insert(term.clone()) {
+                *df.entry(term).or_default() += 1;
+            }
+        }
+    }
+    (df, leaves.len())
+}
+
+fn alias_shape_ok(alias: &str) -> bool {
+    let tokens: Vec<&str> = alias.split_whitespace().collect();
+    if tokens.is_empty() || tokens.len() > MAX_ALIAS_TOKENS {
+        return false;
+    }
+    if tokens.len() == 1 && tokens[0].chars().count() < MIN_SINGLE_TOKEN_CHARS {
+        return false;
+    }
+    // Reject obvious sentence-like aliases.
+    if alias.contains('?') || alias.contains('.') {
+        return false;
+    }
+    true
+}
+
 fn leaf_index_text(node: &PageNode) -> String {
     let content = node.content.as_deref().unwrap_or("");
     let aliases = node
@@ -341,20 +487,18 @@ fn plain_words(query: &str) -> String {
         .join(" ")
 }
 
-/// BM25 + local reranker candidate stage (no answer generation).
-/// Returns true when `source_node_id` appears in the reranked top-k.
-fn section_in_top_k(
+/// True when `source_node_id` appears in the BM25 top-`pool` for `query`.
+///
+/// Vocabulary-gap detection uses BM25 only: a rerank miss with a BM25 hit is a
+/// ranking issue, not a lexical gap, and aliasing those cases bloated the index.
+fn section_in_bm25_pool(
     text_index: &TextIndex,
-    indexed_text: &HashMap<String, String>,
     query: &str,
     table_id: &str,
     source_node_id: &str,
-    top_k: usize,
+    pool: usize,
 ) -> bool {
-    let limit = top_k.saturating_mul(BM25_CANDIDATE_MULT).max(top_k);
-    // The tantivy query parser rejects punctuation such as apostrophes ("I'm"), so
-    // probe with a plain-word version of the question. Otherwise every such question
-    // would be miscounted as a vocabulary gap.
+    let limit = pool.max(1);
     let plain = plain_words(query);
     let bm25 = match text_index.search(&plain, limit, Some(table_id)) {
         Ok(hits) => hits,
@@ -363,33 +507,7 @@ fn section_in_top_k(
             return false;
         }
     };
-    if bm25.is_empty() {
-        return false;
-    }
-
-    // Fast path: if BM25 already has the source in top-k, skip rerank.
-    if bm25.iter().take(top_k).any(|h| h.node_id == source_node_id) {
-        return true;
-    }
-
-    let candidates: Vec<RerankCandidate> =
-        bm25.iter()
-            .map(|h| {
-                let text = indexed_text.get(&h.node_id).cloned().unwrap_or_else(|| {
-                    format!("{}\n{}", h.title, h.snippet.as_deref().unwrap_or(""))
-                });
-                RerankCandidate {
-                    id: h.node_id.clone(),
-                    text,
-                }
-            })
-            .collect();
-
-    let scores = shared_reranker().score(query, &candidates);
-    scores
-        .into_iter()
-        .take(top_k)
-        .any(|s| s.id == source_node_id)
+    bm25.iter().any(|h| h.node_id == source_node_id)
 }
 
 fn reindex_document_nodes(
@@ -434,6 +552,7 @@ mod tests {
             "If I m still disabled could I get benefits"
         );
     }
+
     use crate::llm::{
         GapAliasesItem, GapQuestionsItem, NodeSummary, ReasoningEngine, SummarizationContext,
         TraversalDecision, VerificationResult,
@@ -464,6 +583,58 @@ mod tests {
         let (merged, added) = merge_alias_strings("", &["a".into(), "b".into()]);
         assert_eq!(added, 2);
         assert_eq!(merged, "a | b");
+    }
+
+    #[test]
+    fn select_rejects_already_indexed_and_high_df_terms() {
+        let mut df = HashMap::new();
+        // "cover" / "policy" appear in many leaves → high DF.
+        df.insert("cover".into(), 50);
+        df.insert("polici".into(), 40); // stem of policy
+        df.insert("skydiv".into(), 1);
+        df.insert("bunge".into(), 1);
+
+        let indexed = "Hazardous Activities Exclusion\nBenefits are not payable for \
+                       claims arising from an occupation, sport or pastime the insurer \
+                       considers hazardous.\ncover policy";
+        let selected = select_gap_aliases(
+            &[
+                "occupation".into(),                    // already in body
+                "cover".into(),                         // high DF
+                "skydiving or bungee".into(),           // novel + low DF
+                "Is crypto covered under this?".into(), // sentence-like
+                "x".into(),                             // too short
+            ],
+            "existing hobby",
+            indexed,
+            &df,
+            100,
+            3,
+            0.12,
+        );
+        assert_eq!(selected, vec!["skydiving or bungee".to_string()]);
+    }
+
+    #[test]
+    fn select_respects_per_node_cap() {
+        let df = HashMap::new();
+        let selected = select_gap_aliases(
+            &[
+                "alpha phrase".into(),
+                "beta phrase".into(),
+                "gamma phrase".into(),
+                "delta phrase".into(),
+            ],
+            "",
+            "unrelated section body about premiums",
+            &df,
+            10,
+            2,
+            0.5,
+        );
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0], "alpha phrase");
+        assert_eq!(selected[1], "beta phrase");
     }
 
     /// Test-local reasoner that returns canned gap questions/aliases.
@@ -588,8 +759,9 @@ mod tests {
             1,
         );
 
-        // Decoy leaves so top-k is not trivially the whole index.
-        let decoys: Vec<PageNode> = (0..6)
+        // Decoy leaves: more than gap_bm25_pool so a weak OR match cannot
+        // "find" every leaf simply by filling the pool with the whole index.
+        let decoys: Vec<PageNode> = (0..24)
             .map(|i| {
                 PageNode::new_leaf(
                     doc.id.clone(),
@@ -639,10 +811,10 @@ mod tests {
             leaf_hit.id.clone(),
             vec!["What is the waiting period for income protection?".into()],
         );
-        // Zero lexical overlap with "occupation, sport or pastime" / hazardous.
+        // Deliberately zero BM25 overlap with the technical leaf (unique tokens).
         questions.insert(
             leaf_miss.id.clone(),
-            vec!["Am I covered if I go skydiving or bungee jumping on weekends?".into()],
+            vec!["Does wingsuit baselining void my weekend thrills payout?".into()],
         );
 
         let mut aliases = HashMap::new();
@@ -652,16 +824,20 @@ mod tests {
                 "dangerous activities".into(),
                 "risky hobbies".into(),
                 "extreme sports".into(),
+                "wingsuit baselining".into(),
             ],
         );
 
         let reasoner = GapMockReasoner { questions, aliases };
-        // top_k=1: in a tiny fixture both leaves can appear in BM25 top-5 via weak
-        // OR matches ("cover"/"covered"); require rank #1 so the lay question is a gap.
+        // Pool << index size: lay question must miss the technical leaf entirely.
         let cfg = ReasonRetrievalConfig {
             gap_aliases: true,
             gap_questions_per_node: 1,
-            gap_top_k: 1,
+            gap_top_k: 5,
+            gap_bm25_pool: 10,
+            gap_max_aliases_per_node: 3,
+            gap_min_section_chars: 20,
+            gap_max_df_fraction: 0.5,
             ..Default::default()
         };
 
@@ -684,6 +860,8 @@ mod tests {
         );
         assert!(stats.aliases_added >= 1);
         assert_eq!(stats.nodes_with_gaps, 1);
+        // Cap must bind even when the mock returns 4 candidates.
+        assert!(stats.aliases_added <= 3);
 
         let updated = store.get_node(&leaf_miss.id).unwrap().unwrap();
         let stored = updated
@@ -693,7 +871,9 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(
-            stored.to_lowercase().contains("dangerous"),
+            stored.to_lowercase().contains("dangerous")
+                || stored.to_lowercase().contains("skydiving")
+                || stored.to_lowercase().contains("extreme"),
             "expected gap alias on miss leaf, got {stored:?}"
         );
 
@@ -709,7 +889,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disabled_flag_is_noop() {
+    async fn skips_short_leaves_and_disabled_flag_is_noop() {
         let dir = tempdir().unwrap();
         let store = NodeStore::open(dir.path().join("store.redb")).unwrap();
         let text_index = TextIndex::open(dir.path().join("idx")).unwrap();
@@ -725,5 +905,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stats, GapAliasStats::default());
+    }
+
+    #[tokio::test]
+    async fn skips_leaves_shorter_than_min_chars() {
+        let dir = tempdir().unwrap();
+        let store = NodeStore::open(dir.path().join("store.redb")).unwrap();
+        let text_index = TextIndex::open(dir.path().join("idx")).unwrap();
+
+        let table = Table::new("T".into());
+        store.insert_table(&table).unwrap();
+        let mut doc = Document::new("D".into(), &table.id);
+        store.insert_document(&doc).unwrap();
+
+        let mut short =
+            PageNode::new_leaf(doc.id.clone(), "Tiny".into(), "short".into(), "s".into(), 1);
+        let mut root = PageNode::new(doc.id.clone(), "Root".into(), Some("R".into()), 0);
+        root.children_ids = vec![short.id.clone()];
+        short.parent_id = Some(root.id.clone());
+        doc.root_node_id = root.id.clone();
+        store.update_document(&doc).unwrap();
+        store.insert_nodes(&[root, short.clone()]).unwrap();
+        text_index
+            .index_node(
+                &doc.id,
+                &short.id,
+                &table.id,
+                &short.title,
+                &leaf_index_text(&short),
+                &[],
+            )
+            .unwrap();
+        text_index.commit().unwrap();
+
+        let mut questions = HashMap::new();
+        questions.insert(short.id.clone(), vec!["anything?".into()]);
+        let reasoner = GapMockReasoner {
+            questions,
+            aliases: HashMap::new(),
+        };
+        let cfg = ReasonRetrievalConfig {
+            gap_aliases: true,
+            gap_min_section_chars: 50,
+            ..Default::default()
+        };
+        let stats = mine_gap_aliases(
+            &store,
+            &text_index,
+            &reasoner,
+            &doc.id,
+            &table.id,
+            &[],
+            &cfg,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.nodes_probed, 0);
+        assert_eq!(stats.nodes_skipped_short, 1);
+        assert_eq!(stats.questions_generated, 0);
     }
 }

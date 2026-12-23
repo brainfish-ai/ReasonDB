@@ -85,7 +85,9 @@ pub use decisions::{
 };
 pub use engine::{SearchConfig, SearchEngine, SearchResult};
 pub use error::{ReasonDBError, ReasonError, Result};
-pub use gap_alias::{merge_alias_strings, mine_gap_aliases, GapAliasStats};
+pub use gap_alias::{
+    build_leaf_term_df, merge_alias_strings, mine_gap_aliases, select_gap_aliases, GapAliasStats,
+};
 pub use llm::{
     DynamicReasoner, LLMProvider, LlmCallKind, LlmCallRecord, LlmModelConfig, LlmOptions,
     LlmSettings, LlmUsageAggregate, MockReasoner, PriceTable, Reasoner, ReasoningEngine,

@@ -32,13 +32,24 @@ pub struct ReasonRetrievalConfig {
     /// When true, ingest summaries request alternative phrasings (`aliases`).
     pub ingest_aliases: bool,
     /// When true, after ingest run gap-driven alias mining on leaf sections.
-    /// Opt-in: generates synthetic lay questions, probes BM25+rerank retrieval,
-    /// and only indexes aliases for vocabulary gaps.
+    /// Opt-in: generates synthetic lay questions, probes BM25 retrieval, and
+    /// only indexes filtered aliases for true vocabulary gaps.
     pub gap_aliases: bool,
     /// How many synthetic end-user questions to generate per leaf/section.
     pub gap_questions_per_node: usize,
-    /// Retrieval top-k used to decide whether the source section was found.
+    /// Legacy name kept for env compatibility; prefer `gap_bm25_pool` for the
+    /// miss bar. Still used as a floor when computing the BM25 probe pool.
     pub gap_top_k: usize,
+    /// BM25 candidate pool: a section is a vocabulary gap only when it is
+    /// absent from this many top BM25 hits (not a rerank miss).
+    pub gap_bm25_pool: usize,
+    /// Max new gap aliases stored per leaf after filtering.
+    pub gap_max_aliases_per_node: usize,
+    /// Skip leaves whose body is shorter than this many chars (boilerplate).
+    pub gap_min_section_chars: usize,
+    /// Reject alias terms whose leaf document-frequency exceeds this fraction
+    /// of leaves in the same document (generic / high-DF pollution).
+    pub gap_max_df_fraction: f32,
 }
 
 impl Default for ReasonRetrievalConfig {
@@ -59,8 +70,14 @@ impl Default for ReasonRetrievalConfig {
             ingest_aliases: true,
             // Opt-in: gap mining adds LLM calls after summarization.
             gap_aliases: false,
-            gap_questions_per_node: 3,
+            // Fewer probes + stricter miss/filter defaults keep ingest cost down
+            // and avoid the Dec-14 alias-bloat regressions.
+            gap_questions_per_node: 2,
             gap_top_k: 5,
+            gap_bm25_pool: 20,
+            gap_max_aliases_per_node: 3,
+            gap_min_section_chars: 120,
+            gap_max_df_fraction: 0.12,
         }
     }
 }
@@ -104,6 +121,21 @@ impl ReasonRetrievalConfig {
             )
             .max(1),
             gap_top_k: env_usize("REASONDB_GAP_TOP_K", defaults.gap_top_k).max(1),
+            gap_bm25_pool: env_usize("REASONDB_GAP_BM25_POOL", defaults.gap_bm25_pool).max(1),
+            gap_max_aliases_per_node: env_usize(
+                "REASONDB_GAP_MAX_ALIASES_PER_NODE",
+                defaults.gap_max_aliases_per_node,
+            )
+            .max(1),
+            gap_min_section_chars: env_usize(
+                "REASONDB_GAP_MIN_SECTION_CHARS",
+                defaults.gap_min_section_chars,
+            ),
+            gap_max_df_fraction: env_f32(
+                "REASONDB_GAP_MAX_DF_FRACTION",
+                defaults.gap_max_df_fraction,
+            )
+            .clamp(0.0, 1.0),
         }
     }
 }
@@ -273,7 +305,11 @@ mod tests {
         assert!(!cfg.sufficiency_check);
         assert!(!cfg.sufficiency_retry);
         assert!(!cfg.gap_aliases);
-        assert_eq!(cfg.gap_questions_per_node, 3);
+        assert_eq!(cfg.gap_questions_per_node, 2);
         assert_eq!(cfg.gap_top_k, 5);
+        assert_eq!(cfg.gap_bm25_pool, 20);
+        assert_eq!(cfg.gap_max_aliases_per_node, 3);
+        assert_eq!(cfg.gap_min_section_chars, 120);
+        assert!((cfg.gap_max_df_fraction - 0.12).abs() < f32::EPSILON);
     }
 }

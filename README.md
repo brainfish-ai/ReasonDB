@@ -138,7 +138,7 @@ SKIP_INGEST=1 INGEST_CACHE_DIR=/path/to/cache JUDGE=1 ./scripts/bench_llm_gatewa
 ./scripts/run_benchmarks.sh
 ```
 
-Config knobs (including opt-in gap-driven alias mining: `REASONDB_GAP_ALIASES`, `REASONDB_GAP_QUESTIONS_PER_NODE`, `REASONDB_GAP_TOP_K`) are documented in [`docs/guides/configuration.mdx`](./docs/guides/configuration.mdx). Sufficiency check/retry and gap alias mining are off by default. Ablations, cascade calibration, and historical 12-case numbers: [`docs/benchmarks.md`](./docs/benchmarks.md).
+Config knobs (including opt-in gap-driven alias mining: `REASONDB_GAP_ALIASES`, `REASONDB_GAP_QUESTIONS_PER_NODE`, `REASONDB_GAP_BM25_POOL`, `REASONDB_GAP_MAX_ALIASES_PER_NODE`, …) are documented in [`docs/guides/configuration.mdx`](./docs/guides/configuration.mdx). Sufficiency check/retry and gap alias mining are off by default. Ablations, cascade calibration, and historical 12-case numbers: [`docs/benchmarks.md`](./docs/benchmarks.md).
 
 ### Insurance Policy Analyser — Live Demo
 

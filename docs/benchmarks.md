@@ -59,24 +59,26 @@ Eval label notes: `abstain-08` (workers compensation / WorkCover NSW) is not str
 
 ## Gap-driven alias mining (opt-in)
 
-`REASONDB_GAP_ALIASES` stays **off** by default. On the same 68-case eval it scored **61/68** with blanket aliases and **59/68** alone (Gold@5 65.7% / 63.5%, abstain 5/9), roughly **halving** query LLM calls (274) and p50 (3.7 s) at about **3×** ingest cost (~$0.75). Experimental — do not treat as a main default.
+`REASONDB_GAP_ALIASES` stays **off** by default. The first Dec-14 A/B/C run (below) used a noisy miner (~74% of probes counted as gaps, ~6.3 aliases/leaf) and is **not** a clean accuracy baseline — see caveats. Tightened defaults (BM25-pool miss, per-node cap, novelty/DF filters, skip short leaves) aim to cut alias noise while keeping query cost/latency wins; re-benchmark before treating numbers as guidance.
 
-`REASONDB_GAP_ALIASES=1` runs after BM25 indexing: for each leaf, generate `REASONDB_GAP_QUESTIONS_PER_NODE` (default 3) lay questions from section title+text only, probe BM25+rerank top-`REASONDB_GAP_TOP_K` (default 5), and index bridging aliases only on misses. Works with or without `REASONDB_INGEST_ALIASES`. Prometheus counters: `reasondb_gap_questions_total`, `reasondb_gap_found_total`, `reasondb_gap_aliases_added_total` (reported in bench cell JSON as `gap_*`).
+`REASONDB_GAP_ALIASES=1` runs after BM25 indexing: for each eligible leaf, generate `REASONDB_GAP_QUESTIONS_PER_NODE` (default 2) lay questions from section title+text only, probe BM25 top-`REASONDB_GAP_BM25_POOL` (default 20), and index at most `REASONDB_GAP_MAX_ALIASES_PER_NODE` (default 3) novelty- and DF-filtered bridging aliases only on lexical misses (one alias-generation trigger per node). Works with or without `REASONDB_INGEST_ALIASES`. Prometheus counters: `reasondb_gap_questions_total`, `reasondb_gap_found_total`, `reasondb_gap_aliases_added_total` (reported in bench cell JSON as `gap_*`).
 
 ```bash
-# Gap-mining cell (luna, cascade off). Needs AI_GATEWAY_API_KEY — do not run in VMs without it.
+# Fresh three-cell re-bench (control / gap+blanket / gap-only). Needs AI_GATEWAY_API_KEY.
+# Do NOT use SKIP_INGEST=1 unless the ingest cache also contains reasondb_search_index/.
 export AI_GATEWAY_API_KEY=...
-CELLS="new:false:gap" JUDGE=1 \
-  ./scripts/bench_llm_gateway.sh
+JUDGE=1 CELLS="new:false,new:false:gap" ./scripts/bench_llm_gateway.sh
+REASONDB_INGEST_ALIASES=0 JUDGE=1 CELLS="new:false:gap" ./scripts/bench_llm_gateway.sh
 
-# Gap mining without blanket ingest aliases:
-REASONDB_INGEST_ALIASES=0 CELLS="new:false:gap" JUDGE=1 \
-  ./scripts/bench_llm_gateway.sh
+# Optional knobs (defaults shown):
+# REASONDB_GAP_QUESTIONS_PER_NODE=2 REASONDB_GAP_BM25_POOL=20 \
+# REASONDB_GAP_MAX_ALIASES_PER_NODE=3 REASONDB_GAP_MIN_SECTION_CHARS=120 \
+# REASONDB_GAP_MAX_DF_FRACTION=0.12
 ```
 
 ### Gap-mining benchmark (2026-12-14, gpt-6-luna, 68-case eval, single run per cell)
 
-Cascade off, sufficiency check off, query expansion on, judge on. Raw output: `benches/results/pr59-gap-aliases/{A,B,C}/`.
+Cascade off, sufficiency check off, query expansion on, judge on. Raw output: `benches/results/pr59-gap-aliases/{A,B,C}/` (kept for history; safe to trim bulky raw dumps before merge if desired).
 
 | Cell | Pass | Term recall | Gold@5 | Judge | Paraphrase | Abstain | Domain | Case #5 | LLM calls | Query cost | p50 / p95 | Ingest cost |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -86,9 +88,12 @@ Cascade off, sufficiency check off, query expansion on, judge on. Raw output: `b
 
 Gap mining (B / C): 5,775 / 5,769 synthetic questions, 4,273 / 4,320 counted as retrieval gaps (about 74%), 12,113 / 12,302 aliases added (about 6.3 per section on top of the existing ones). Ingest took about 15 min (B) with concurrent LLM batches.
 
-Takeaways: gap mining did **not** improve pass rate, term recall, Gold@5 or paraphrase accuracy over the blanket-alias control. It lowered abstention accuracy (7/9 to 5/9, because off-topic questions now find lexical matches) and cut query-time LLM calls by about 45% because BM25 evidence looks "strong" and weak-evidence expansion fires far less (49 to 7 of 68 queries). The LLM judge score rose (non-abstain cases about 43% to 64%) even though Gold@5 fell. Each cell is one run, so differences of 1-2 cases are noise. Gap mining roughly triples ingest cost versus blanket aliases alone and is not recommended on by default.
+**Caveats (why this run is not a fair control comparison):**
+- **Cell A reused ingest without the Tantivy sidecar.** `SKIP_INGEST` copied `reasondb.redb` but not `reasondb_search_index/`, so every query had `top_bm25=0.00` and weak-evidence expansion fired on 49/68 queries. Pass/Gold@5/abstain for A are therefore not comparable to B/C (which had a real BM25 index, median top score ~57). The bench script now caches and restores the search index.
+- **Gap miss bar was too loose for “vocabulary gap”.** Probes used BM25+rerank top-5; lay questions often failed ranking among sibling sections even when BM25 could still find the source, so ~74% of probes became gaps.
+- **Alias bloat hurt abstain and Gold@5.** Generic aliases matched out-of-corpus queries (abstain 7/9 → 5/9) and inflated BM25 so expansion barely fired (7/68), dropping Gold@5 (73% → 66%).
 
-Fixes made while benchmarking: gap-mining LLM batches now run up to 8 concurrently (they were strictly sequential, so a 4-document ingest ran past 30 minutes), and the BM25 probe strips punctuation (apostrophes such as "I'm" failed to parse and were miscounted as gaps).
+Post-run fixes on this branch: concurrent gap LLM batches (8), punctuation-safe BM25 probes, BM25-pool miss + per-node alias cap + novelty/DF filters + skip short leaves, and ingest-cache search-index restore. Re-run the commands above before updating the table.
 
 ## Quick start (non-LLM)
 

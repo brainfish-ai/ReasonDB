@@ -1723,7 +1723,9 @@ Return JSON:
 For EACH section below, write exactly {n} questions a non-expert user might ask.
 Rules:
 - Phrase questions in everyday lay language (how a customer would speak).
+- Make each question specific to THIS section (names, events, limits, conditions) so it would not equally fit a sibling section.
 - Do NOT copy the section's wording, jargon, or title phrases.
+- Avoid generic insurance fillers alone ("what does this policy cover?", "when can I claim?").
 - Do NOT invent facts outside the section; stay answerable from that section alone.
 - Return one JSON object only.
 
@@ -1766,10 +1768,15 @@ Return JSON:
         let prompt = format!(
             r#"A keyword search failed to find the right section for each user question below.
 
-For EACH gap, propose 2-4 short lay-term aliases or paraphrases that bridge the
-user's wording to the section's vocabulary (e.g. "dangerous activities" →
-"occupation, sport or pastime"). Keep each alias short (a phrase, not a sentence).
-Do NOT copy long quotes from the section.
+For EACH gap, propose 1-3 short lay-term aliases that bridge the user's wording
+to the section (e.g. "skydiving" / "dangerous activities" for a hazardous-pastime
+exclusion). Prefer distinctive multi-word phrases taken from the user's question
+that are NOT already in the section text.
+Rules:
+- Keep each alias a short phrase (not a sentence); max ~6 words.
+- Do NOT propose generic insurance words alone (cover, policy, benefit, claim,
+  excess, travel, insurance, premium) — those pollute search.
+- Do NOT copy long quotes from the section.
 
 Gaps:{gap_blocks}
 

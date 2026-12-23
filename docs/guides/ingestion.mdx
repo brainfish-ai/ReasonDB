@@ -41,7 +41,7 @@ All file and URL extraction is handled by the [plugin system](/guides/plugins). 
     Index --> GapMine --> Index`}
 </Mermaid>
 
-When `REASONDB_GAP_ALIASES=1`, ingest finishes by generating a few lay-term questions per leaf section (from title + body only), probing BM25 + local reranker retrieval (no answer generation), and indexing bridging aliases only for vocabulary gaps — sections that already retrieve successfully get no new aliases. This works alongside or instead of `REASONDB_INGEST_ALIASES`. Counters: `reasondb_gap_questions_total`, `reasondb_gap_found_total`, `reasondb_gap_aliases_added_total`.
+When `REASONDB_GAP_ALIASES=1`, ingest finishes by generating a few lay-term questions per eligible leaf (from title + body only; short/boilerplate leaves are skipped), probing BM25 (no answer generation), and indexing a capped, novelty- and document-frequency-filtered set of bridging aliases only when the source section is absent from the BM25 candidate pool — sections that already retrieve successfully get no new aliases. This works alongside or instead of `REASONDB_INGEST_ALIASES`. Counters: `reasondb_gap_questions_total`, `reasondb_gap_found_total`, `reasondb_gap_aliases_added_total`.
 
 ## Prerequisites
 
