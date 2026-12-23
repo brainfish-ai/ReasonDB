@@ -101,7 +101,7 @@ fn add_group_by_step(steps: &mut Vec<PlanStep>, group_by: &GroupByClause) {
     let fields: Vec<_> = group_by
         .fields
         .iter()
-        .filter_map(|f| f.first_field())
+        .map(|field| field.to_string())
         .collect();
     steps.push(PlanStep {
         step_type: "GroupBy".to_string(),
@@ -111,7 +111,17 @@ fn add_group_by_step(steps: &mut Vec<PlanStep>, group_by: &GroupByClause) {
 }
 
 fn add_aggregate_step(steps: &mut Vec<PlanStep>, aggs: &[AggregateExpr]) {
-    let agg_names: Vec<_> = aggs.iter().map(|a| format!("{:?}", a.function)).collect();
+    let agg_names: Vec<_> = aggs
+        .iter()
+        .map(|agg| match &agg.function {
+            AggregateFunction::Count(None) => "COUNT(*)".to_string(),
+            AggregateFunction::Count(Some(field)) => format!("COUNT({field})"),
+            AggregateFunction::Sum(field) => format!("SUM({field})"),
+            AggregateFunction::Avg(field) => format!("AVG({field})"),
+            AggregateFunction::Min(field) => format!("MIN({field})"),
+            AggregateFunction::Max(field) => format!("MAX({field})"),
+        })
+        .collect();
     steps.push(PlanStep {
         step_type: "Aggregate".to_string(),
         description: format!("Compute {}", agg_names.join(", ")),
@@ -120,7 +130,6 @@ fn add_aggregate_step(steps: &mut Vec<PlanStep>, aggs: &[AggregateExpr]) {
 }
 
 fn add_sort_step(steps: &mut Vec<PlanStep>, order_by: &OrderByClause) {
-    let field = order_by.field.first_field().unwrap_or("?");
     let dir = if order_by.direction == SortDirection::Desc {
         "DESC"
     } else {
@@ -128,7 +137,7 @@ fn add_sort_step(steps: &mut Vec<PlanStep>, order_by: &OrderByClause) {
     };
     steps.push(PlanStep {
         step_type: "Sort".to_string(),
-        description: format!("Sort by {} {}", field, dir),
+        description: format!("Sort by {} {}", order_by.field, dir),
         estimated_cost: 10,
     });
 }

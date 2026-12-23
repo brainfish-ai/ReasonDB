@@ -974,6 +974,27 @@ fn test_execute_explain() {
 }
 
 #[test]
+fn test_explain_names_full_field_paths() {
+    let (store, _dir) = create_test_store();
+    setup_test_data(&store);
+
+    let describe = |rql: &str| -> Vec<String> {
+        let result = store.execute_rql(&Query::parse(rql).unwrap()).unwrap();
+        let steps = result.explain.unwrap().steps;
+        steps.into_iter().map(|step| step.description).collect()
+    };
+
+    let grouped = describe(
+        "EXPLAIN SELECT COUNT(*), AVG(metadata.value) FROM legal GROUP BY metadata.author",
+    );
+    assert!(grouped.contains(&"Group by metadata.author".to_string()));
+    assert!(grouped.contains(&"Compute COUNT(*), AVG(metadata.value)".to_string()));
+
+    let sorted = describe("EXPLAIN SELECT * FROM legal ORDER BY metadata.author DESC");
+    assert!(sorted.contains(&"Sort by metadata.author DESC".to_string()));
+}
+
+#[test]
 fn test_execute_group_by() {
     let (store, _dir) = create_test_store();
     setup_test_data(&store);
