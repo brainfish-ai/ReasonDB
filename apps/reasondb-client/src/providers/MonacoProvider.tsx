@@ -9,7 +9,7 @@ import {
 import { loader } from '@monaco-editor/react'
 import type * as MonacoTypes from 'monaco-editor'
 import { registerRqlLanguage, RQL_LANGUAGE_ID } from '@/lib/rql-language'
-import { ensureTheme, THEME_NAME } from '@/lib/monaco-theme'
+import { currentEditorTheme, defineEditorThemes } from '@/lib/monaco-theme'
 import { trackMonacoMount } from '@/hooks/useMemoryDiagnostics'
 import { MonacoContext, type MonacoContextValue } from './MonacoContext'
 
@@ -23,10 +23,15 @@ interface ModelEntry {
 
 const EDITOR_OPTIONS: MonacoTypes.editor.IStandaloneEditorConstructionOptions = {
   minimap: { enabled: false },
-  fontSize: 14,
-  fontFamily: "'JetBrains Mono', 'Fira Code', 'SF Mono', Consolas, monospace",
+  fontSize: 13,
+  lineHeight: 20,
+  fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', 'SF Mono', Consolas, monospace",
+  fontLigatures: false,
   lineNumbers: 'on',
-  renderLineHighlight: 'all',
+  renderLineHighlight: 'line',
+  overviewRulerLanes: 0,
+  overviewRulerBorder: false,
+  lineNumbersMinChars: 3,
   scrollBeyondLastLine: false,
   wordWrap: 'on',
   automaticLayout: true,
@@ -35,8 +40,8 @@ const EDITOR_OPTIONS: MonacoTypes.editor.IStandaloneEditorConstructionOptions = 
   suggestOnTriggerCharacters: true,
   quickSuggestions: true,
   folding: true,
-  bracketPairColorization: { enabled: true },
-  guides: { bracketPairs: true, indentation: true },
+  bracketPairColorization: { enabled: false },
+  guides: { bracketPairs: false, indentation: true },
   scrollbar: { verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
 }
 
@@ -70,15 +75,17 @@ export function MonacoProvider({ children }: { children: ReactNode }) {
     loader.init().then((monaco) => {
       if (disposed) return
 
-      ensureTheme(monaco)
+      defineEditorThemes(monaco)
       registerRqlLanguage(monaco)
 
       const editor = monaco.editor.create(wrapper, {
         ...EDITOR_OPTIONS,
-        theme: 'rql-catppuccin',
+        theme: currentEditorTheme(),
       })
 
       trackMonacoMount('singleton')
+      // Glyph widths measured before the webfont loads leave the cursor off by a few pixels.
+      document.fonts?.ready.then(() => monaco.editor.remeasureFonts())
 
       setMonacoInstance(monaco)
       setEditorInstance(editor)
@@ -89,6 +96,15 @@ export function MonacoProvider({ children }: { children: ReactNode }) {
       disposed = true
     }
   }, [])
+
+  useEffect(() => {
+    if (!monacoInstance) return
+    const applyTheme = () => monacoInstance.editor.setTheme(currentEditorTheme())
+    applyTheme()
+    const observer = new MutationObserver(applyTheme)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [monacoInstance])
 
   useEffect(() => {
     if (!editorInstance) return
@@ -119,7 +135,8 @@ export function MonacoProvider({ children }: { children: ReactNode }) {
   const updateModelContent = useCallback((modelId: string, content: string) => {
     const entry = modelsRef.current.get(modelId)
     if (entry && entry.model.getValue() !== content) {
-      entry.model.setValue(content)
+      // Unlike setValue, this keeps undo, so replaced text can be brought back.
+      entry.model.pushEditOperations([], [{ range: entry.model.getFullModelRange(), text: content }], () => null)
     }
   }, [])
 
@@ -160,17 +177,12 @@ export function MonacoProvider({ children }: { children: ReactNode }) {
         editorInstance.restoreViewState(entry.viewState)
       }
 
-      if (monacoInstance) {
-        const theme = entry.language === RQL_LANGUAGE_ID ? 'rql-catppuccin' : THEME_NAME
-        monacoInstance.editor.setTheme(theme)
-      }
-
       activeModelIdRef.current = modelId
 
       editorInstance.layout()
       editorInstance.focus()
     },
-    [editorInstance, monacoInstance],
+    [editorInstance],
   )
 
   const detach = useCallback((modelId: string) => {

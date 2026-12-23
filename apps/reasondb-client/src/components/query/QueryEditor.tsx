@@ -1,14 +1,16 @@
-import { useRef, useEffect, useCallback, useState, useMemo } from 'react'
+import { useRef, useEffect, useLayoutEffect, useCallback, useState, useMemo } from 'react'
 import type * as Monaco from 'monaco-editor'
 import { useHotkeys } from 'react-hotkeys-hook'
-import { Play, FloppyDisk, Clock, CircleNotch, Command, Warning, X } from '@phosphor-icons/react'
+import { CircleNotch, Warning, X } from '@phosphor-icons/react'
 import { updateRqlTables } from '@/lib/rql-language'
 import { useQueryStore } from '@/stores/queryStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { useTableStore } from '@/stores/tableStore'
 import { useUiStore } from '@/stores/uiStore'
 import { createClientFromConnection } from '@/lib/api'
+import { RUN_SHORTCUT } from '@/lib/platform'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { useMonacoEditor } from '@/providers/useMonacoHooks'
 import { SaveQueryDialog } from './SaveQueryDialog'
 
@@ -22,19 +24,25 @@ interface QueryEditorProps {
 export default function QueryEditor({ onExecute, tabId, initialQuery = '', onQueryChange }: QueryEditorProps) {
   const { currentQuery, setCurrentQuery, isExecuting, setIsExecuting, setResults, setError, setReasonProgress, addToHistory } = useQueryStore()
   
-  const query = currentQuery || initialQuery
+  const query = currentQuery
   const { activeConnectionId, connections } = useConnectionStore()
   const { tables } = useTableStore()
   const { setShowQueryHistory } = useUiStore()
   
   const activeConnection = connections.find((c) => c.id === activeConnectionId)
-  const [warningDismissed, setWarningDismissed] = useState(false)
+  const [warningDismissedIn, setWarningDismissedIn] = useState<string | null>(null)
   const [showSaveDialog, setShowSaveDialog] = useState(false)
 
   const handleContentChange = useCallback((value: string) => {
     setCurrentQuery(value)
     onQueryChange?.(value)
   }, [setCurrentQuery, onQueryChange])
+
+  // The store holds one query. Point it at this tab's text so Run and Save never act on the previous tab.
+  useLayoutEffect(() => {
+    setCurrentQuery(initialQuery)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabId])
 
   const { containerRef, editor, monaco, isReady } = useMonacoEditor({
     modelId: `query-${tabId}`,
@@ -44,18 +52,14 @@ export default function QueryEditor({ onExecute, tabId, initialQuery = '', onQue
   })
 
   const showSemicolonWarning = useMemo(() => {
-    if (warningDismissed) return false
+    if (warningDismissedIn === tabId) return false
     const text = query.trim()
     if (!text) return false
     const segments = text.split(';').map((s) => s.trim()).filter((s) => s.length > 0)
     if (segments.length > 1) return false
     const selectCount = (text.match(/\bSELECT\b/gi) || []).length
     return selectCount > 1
-  }, [query, warningDismissed])
-
-  useEffect(() => {
-    setWarningDismissed(false)
-  }, [query])
+  }, [query, warningDismissedIn, tabId])
 
   useEffect(() => {
     if (tables.length === 0) return
@@ -276,7 +280,7 @@ export default function QueryEditor({ onExecute, tabId, initialQuery = '', onQue
 
   // Statement highlight decorations
   // Use createDecorationsCollection (Monaco 0.34+) instead of the deprecated
-  // deltaDecorations — the old API can re-enter its own view-event cycle and
+  // deltaDecorations. The old API can re-enter its own view-event cycle and
   // throw "Invoking deltaDecorations recursively could lead to leaking decorations".
   const decorationCollectionRef = useRef<Monaco.editor.IEditorDecorationsCollection | null>(null)
   useEffect(() => {
@@ -385,91 +389,43 @@ export default function QueryEditor({ onExecute, tabId, initialQuery = '', onQue
   }, [query, activeConnection, editor, monaco, getQuerySegments])
 
   return (
-    <div className="flex flex-col h-full bg-base">
-      {/* Toolbar */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-mantle">
-        <div className="flex items-center gap-3">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={handleExecute}
-            disabled={isExecuting || !activeConnectionId || !query.trim()}
-            className="gap-2 pr-3"
-            title="Run statement at cursor (⌘+Enter)"
-          >
-            {isExecuting ? (
-              <CircleNotch size={16} className="animate-spin" />
-            ) : (
-              <Play size={16} weight="fill" />
-            )}
-            Run
-          </Button>
-
-          <div className="h-4 w-px bg-border" />
-          
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!query.trim()}
-            className="gap-2"
-            title="Save query"
-            onClick={() => setShowSaveDialog(true)}
-          >
-            <FloppyDisk size={16} />
-            Save
-          </Button>
-          
-          <Button
-            size="sm"
-            variant="ghost"
-            className="gap-2"
-            title="View query history"
-            onClick={() => setShowQueryHistory(true)}
-          >
-            <Clock size={16} />
-            History
-          </Button>
-        </div>
-
-        <div className="flex items-center gap-3 text-xs">
-          <div className="hidden sm:flex items-center gap-1 text-overlay-0">
-            <Command size={12} />
-            <span>+ Enter to run</span>
-          </div>
-          
-          {activeConnection ? (
-            <span className="flex items-center gap-1.5 text-subtext-0">
-              <span className="w-2 h-2 rounded-full bg-green animate-pulse" />
-              {activeConnection.name}
-            </span>
-          ) : (
-            <span className="text-overlay-0">Not connected</span>
-          )}
-        </div>
+    <div className="flex h-full flex-col bg-base">
+      <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-3">
+        <Button
+          size="sm"
+          onClick={handleExecute}
+          disabled={!activeConnectionId || !query.trim()}
+          loading={isExecuting}
+          title="Run the statement at the cursor"
+          className="mr-1"
+        >
+          Run <kbd className="font-sans text-[11px] font-normal">{RUN_SHORTCUT}</kbd>
+        </Button>
+        <Button size="sm" variant="ghost" disabled={!query.trim()} onClick={() => setShowSaveDialog(true)}>
+          Save
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setShowQueryHistory(true)}>
+          History
+        </Button>
       </div>
 
-      {/* Semicolon warning */}
       {showSemicolonWarning && (
-        <div className="flex items-center gap-2 px-3 py-1.5 bg-yellow/10 border-b border-yellow/30 text-yellow">
-          <Warning size={14} weight="fill" className="shrink-0" />
-          <span className="text-xs">
-            It looks like you have multiple queries. Separate them with <code className="px-1 py-0.5 bg-yellow/10 rounded font-mono">;</code> to run them individually.
+        <div className="flex shrink-0 items-center gap-2 border-b border-border py-1 pl-4 pr-3 text-xs text-subtext-0" role="status">
+          <Warning size={14} className="shrink-0 text-decision" aria-hidden="true" />
+          <span className="flex-1">
+            This looks like more than one query. End each with <code className="font-mono text-text">;</code> to run them
+            separately.
           </span>
-          <button
-            onClick={() => setWarningDismissed(true)}
-            className="ml-auto shrink-0 p-0.5 rounded hover:bg-yellow/20 transition-colors"
-            aria-label="Dismiss warning"
-          >
-            <X size={12} weight="bold" />
-          </button>
+          <IconButton size="sm" label="Dismiss" onClick={() => setWarningDismissedIn(tabId)}>
+            <X size={12} aria-hidden="true" />
+          </IconButton>
         </div>
       )}
 
-      {/* Editor container - the singleton Monaco editor attaches here */}
-      <div ref={containerRef} className="flex-1 min-h-0">
+      <div ref={containerRef} className="min-h-0 flex-1">
         {!isReady && (
-          <div className="flex items-center justify-center h-full text-subtext-0">
-            <CircleNotch size={24} className="animate-spin" />
+          <div className="flex h-full items-center justify-center text-overlay-0">
+            <CircleNotch size={18} className="animate-spin" aria-label="Loading editor" />
           </div>
         )}
       </div>

@@ -1,11 +1,9 @@
-import { useState, useEffect } from 'react'
-import { FloppyDisk } from '@phosphor-icons/react'
+import { useState } from 'react'
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
-  DialogDescription,
   DialogFooter,
 } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/Button'
@@ -21,28 +19,15 @@ interface SaveQueryDialogProps {
   editingQuery?: SavedQuery
 }
 
-export function SaveQueryDialog({ open, onOpenChange, editingQuery }: SaveQueryDialogProps) {
+function SaveQueryForm({ onClose, editingQuery }: { onClose: () => void; editingQuery?: SavedQuery }) {
   const { currentQuery, saveQuery, updateSavedQuery, savedQueries } = useQueryStore()
   const { activeConnectionId } = useConnectionStore()
 
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
+  const [name, setName] = useState(editingQuery?.name ?? '')
+  const [description, setDescription] = useState(editingQuery?.description ?? '')
   const [nameError, setNameError] = useState('')
 
   const isEditing = !!editingQuery
-
-  useEffect(() => {
-    if (open) {
-      if (editingQuery) {
-        setName(editingQuery.name)
-        setDescription(editingQuery.description || '')
-      } else {
-        setName('')
-        setDescription('')
-      }
-      setNameError('')
-    }
-  }, [open, editingQuery])
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -75,76 +60,63 @@ export function SaveQueryDialog({ open, onOpenChange, editingQuery }: SaveQueryD
       })
     }
 
-    onOpenChange(false)
+    onClose()
   }
 
   return (
+    <form onSubmit={handleSubmit} className="space-y-4">
+      <div className="grid gap-1.5">
+        <Label htmlFor="query-name">Name</Label>
+        <Input
+          id="query-name"
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value)
+            if (nameError) setNameError('')
+          }}
+          error={nameError}
+          autoFocus
+        />
+      </div>
+
+      <div className="grid gap-1.5">
+        <Label htmlFor="query-description">
+          Description <span className="font-normal text-overlay-0">(optional)</span>
+        </Label>
+        <Textarea
+          id="query-description"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          rows={2}
+        />
+      </div>
+
+      {!isEditing && (
+        <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-0 px-3 py-2 font-mono text-xs leading-[18px] text-subtext-0">
+          {currentQuery}
+        </pre>
+      )}
+
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={!name.trim()}>
+          {isEditing ? 'Save changes' : 'Save query'}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+export function SaveQueryDialog({ open, onOpenChange, editingQuery }: SaveQueryDialogProps) {
+  return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="max-w-md" aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <FloppyDisk size={20} weight="duotone" />
-            {isEditing ? 'Edit Saved Query' : 'Save Query'}
-          </DialogTitle>
-          <DialogDescription>
-            {isEditing
-              ? 'Update the name and description for this saved query.'
-              : 'Give your query a name so you can find it later.'}
-          </DialogDescription>
+          <DialogTitle>{editingQuery ? 'Rename query' : 'Save query'}</DialogTitle>
         </DialogHeader>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="query-name">Name</Label>
-            <Input
-              id="query-name"
-              placeholder="e.g. Get all active users"
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value)
-                if (nameError) setNameError('')
-              }}
-              error={nameError}
-              autoFocus
-            />
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="query-description">
-              Description <span className="text-overlay-0 font-normal">(optional)</span>
-            </Label>
-            <Textarea
-              id="query-description"
-              placeholder="What does this query do?"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              rows={2}
-            />
-          </div>
-
-          {!isEditing && currentQuery && (
-            <div className="space-y-2">
-              <Label>Query Preview</Label>
-              <div className="bg-surface-0 rounded-md p-2 max-h-24 overflow-auto">
-                <pre className="text-xs font-mono text-subtext-0 whitespace-pre-wrap break-all">
-                  {currentQuery.length > 300
-                    ? currentQuery.slice(0, 300) + '...'
-                    : currentQuery}
-                </pre>
-              </div>
-            </div>
-          )}
-
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={!name.trim()}>
-              <FloppyDisk size={16} className="mr-1.5" />
-              {isEditing ? 'Update' : 'Save'}
-            </Button>
-          </DialogFooter>
-        </form>
+        <SaveQueryForm onClose={() => onOpenChange(false)} editingQuery={editingQuery} />
       </DialogContent>
     </Dialog>
   )

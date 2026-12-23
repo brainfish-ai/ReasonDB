@@ -158,7 +158,7 @@ let languageRegistered = false
 
 /**
  * Registers the `rql` language and `rql-dark` theme with Monaco.
- * Safe to call multiple times — only registers once per page load.
+ * Safe to call multiple times. It only registers once per page load.
  */
 export function registerRqlLanguage(monaco: Monaco): void {
   if (languageRegistered) return

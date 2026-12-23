@@ -78,7 +78,7 @@ let themeInitialized = false
 
 /**
  * Registers the `reasondb-dark` theme with Monaco.
- * Safe to call multiple times — only registers once per page load.
+ * Safe to call multiple times. It only registers once per page load.
  */
 export function ensureTheme(monaco: Monaco): void {
   if (themeInitialized) return
