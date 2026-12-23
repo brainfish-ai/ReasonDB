@@ -511,6 +511,8 @@ reasondb serve
 |----------|-------------|---------|
 | `REASONDB_AUTH_ENABLED` | Enable API key authentication | `false` |
 | `REASONDB_MASTER_KEY` | Admin master key for key management | - |
+| `REASONDB_CORS_ORIGINS` | Comma-separated allowed CORS origins for browser clients (or `*`) | unset (disabled) |
+| `REASONDB_CORS_ALLOW_CREDENTIALS` | Allow credentialed CORS requests (ignored when origins include `*`) | `false` |
 
 <Note>
 Auth is configured via environment variables or the `reasondb-server` binary flags (`--auth-enabled`, `--master-key`). The `reasondb config set` command does not support auth settings.

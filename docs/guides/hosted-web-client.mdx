@@ -1,0 +1,127 @@
+---
+title: Hosted Web Client
+description: Deploy and connect the browser-only BYO-cluster ReasonDB web client
+---
+
+The ReasonDB Web client is a static, browser-only interface for connecting directly to one or more self-hosted or cloud-deployed ReasonDB servers. It lives in `apps/reasondb-client` and builds from the same React and TypeScript codebase as the Tauri desktop app, with no user accounts, no backend relay, and no managed cluster control plane.
+
+## How it works
+
+1. A user opens the hosted web app URL in their browser.
+2. They enter their ReasonDB server URL (for example `https://db.example.com` or `http://localhost:4444`) and an optional API key.
+3. The browser sends HTTP and SSE requests directly to that server using standard `fetch`.
+4. All connection profiles stay local in the browser. API keys never pass through a third-party server.
+
+When running outside Tauri, the client automatically switches from Tauri IPC and desktop store plugins to browser `fetch`, `sessionStorage`, and optional `localStorage`.
+
+## Server CORS configuration
+
+Because a hosted web client runs on a different origin than your ReasonDB server, CORS is **disabled by default** on `reasondb-server`. Enable it explicitly for the web client origin you trust.
+
+```bash
+export REASONDB_CORS_ORIGINS="https://cloud.reasondb.ai"
+reasondb serve --host 0.0.0.0 --port 4444
+```
+
+You can also pass flags directly:
+
+```bash
+reasondb-server --cors-origins "https://cloud.reasondb.ai,http://localhost:5173"
+```
+
+| Environment variable | CLI flag | Default | Description |
+|----------------------|----------|---------|-------------|
+| `REASONDB_CORS_ORIGINS` | `--cors-origins` | unset (disabled) | Comma-separated origin allowlist (for example `https://cloud.reasondb.ai,http://localhost:5173`) or `*` for any origin. |
+| `REASONDB_CORS_ALLOW_CREDENTIALS` | `--cors-allow-credentials` | `false` | Allow credentialed cross-origin requests. Ignored and forced to `false` with a warning when `REASONDB_CORS_ORIGINS` includes `*`. |
+
+### Allowed methods and headers
+
+When CORS is enabled, `reasondb-server` permits:
+
+- **Methods**: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `HEAD`
+- **Headers**: `Authorization`, `X-API-Key`, `Content-Type`, `Accept`
+- **Preflight max age**: `600` seconds
+
+The CORS layer wraps the authentication middleware so `OPTIONS` preflight requests succeed before API key checks run.
+
+### Security notes
+
+- Prefer an explicit origin allowlist (`https://cloud.reasondb.ai`) instead of `*` in production.
+- Never enable `REASONDB_CORS_ALLOW_CREDENTIALS=true` with a wildcard origin. The server refuses that combination and logs a warning.
+- Keep `REASONDB_AUTH_ENABLED=true` on any server reachable from a public network.
+- ReasonDB Web does not require cookies for API key authentication; it sends keys via `X-API-Key`.
+
+## Browser connection security
+
+- **No relay server**: Requests go straight from the user's browser to the target ReasonDB server.
+- **Session-only keys by default**: API keys are stored in `sessionStorage` and cleared when the browser tab closes.
+- **Explicit persistent storage**: Users can opt into **Remember key in this browser**, which stores that connection's key in `localStorage` on the same device. Unchecking the toggle deletes the copy from `localStorage` and moves it back to `sessionStorage`.
+- **Profiles without secrets**: Connection names, URLs, colors, and groups are stored in `localStorage` under `reasondb-connections`, with `apiKey` always stripped before persistence.
+- **No referrer leakage**: Deployment headers set `Referrer-Policy: no-referrer` so external asset requests do not receive page metadata.
+
+### Mixed content (HTTPS client to HTTP server)
+
+Modern browsers block most HTTPS pages from calling plain `http://` endpoints on remote hosts (mixed content).
+
+- **Localhost exception**: `http://localhost:4444` and `http://127.0.0.1:4444` are treated as potentially trustworthy origins by Chromium and Firefox, so connecting from an HTTPS web app to a local server works in most desktop browsers (Safari may still restrict it).
+- **Local network access prompts**: Recent Chromium browsers may ask permission before a public HTTPS page connects to `localhost` or a private LAN IP. Denying that prompt surfaces as a connection failure.
+- **Remote clusters**: Always terminate TLS in front of remote ReasonDB servers (for example with Caddy, Nginx, Cloudflare Tunnel, or a load balancer) and connect with `https://...`.
+- **Reverse-proxy subpaths**: Server URLs with a path prefix such as `https://example.com/reasondb` are preserved across all API and SSE calls.
+
+## Building and deploying
+
+The static bundle requires **no client-side environment variables**. Users enter their server URLs at runtime in the browser.
+
+### Local production build
+
+```bash
+yarn install --frozen-lockfile
+yarn workspace @reasondb/rql-editor build
+yarn workspace reasondb-client build
+```
+
+Output directory: `apps/reasondb-client/dist`.
+
+### Deploy to Vercel
+
+The repo includes `apps/reasondb-client/vercel.json` with SPA rewrites and security headers.
+
+1. Import the repository into Vercel.
+2. Set **Root Directory** to `apps/reasondb-client`.
+3. Vercel picks up `vercel.json` automatically:
+   - **Framework**: Vite
+   - **Build Command**: `cd ../.. && yarn workspace @reasondb/rql-editor build && yarn workspace reasondb-client build`
+   - **Output Directory**: `dist`
+4. Leave environment variables empty.
+
+### Deploy to Cloudflare Pages
+
+The repo includes `apps/reasondb-client/public/_redirects` (SPA fallback) and `apps/reasondb-client/public/_headers` (security headers), which Vite copies into `dist/`.
+
+1. Create a Pages project connected to the repository.
+2. Configure the build:
+   - **Build command**: `yarn workspace @reasondb/rql-editor build && yarn workspace reasondb-client build`
+   - **Build output directory**: `apps/reasondb-client/dist`
+3. Leave environment variables empty.
+
+### Monaco editor asset note
+
+The RQL editor loads Monaco assets from `https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/min/vs`. Ensure your deployment network allows jsDelivr if you do not self-host those static files.
+
+## Desktop compatibility
+
+ReasonDB is source-available under the ReasonDB License v1.0. The Tauri desktop client in `apps/reasondb-client` continues to use `@tauri-apps/plugin-store` and `@tauri-apps/plugin-shell` when running inside the Tauri runtime, and the web build shares the same UI, RQL editor, data browser, and trace inspector.
+
+### Breaking change for upgraded servers
+
+Because `reasondb-server` now disables CORS by default instead of allowing `*`, desktop Tauri builds that make webview `fetch` calls to an upgraded server must include their app origin in `REASONDB_CORS_ORIGINS`:
+
+```bash
+export REASONDB_CORS_ORIGINS="tauri://localhost,https://tauri.localhost,http://tauri.localhost"
+```
+
+Additionally, `/v1/config/llm` endpoints now enforce API key authentication and rate limiting when `REASONDB_AUTH_ENABLED=true`.
+
+## Known limitations
+
+- The RQL editor currently loads Monaco assets from `https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/min/vs`. Self-hosting those assets and adding a strict `script-src 'self'` CSP is a recommended hardening follow-up for production deployments.
