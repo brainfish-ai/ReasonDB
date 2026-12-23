@@ -161,18 +161,9 @@ struct AuthErrorResponse {
     message: String,
 }
 
-/// Constant-time string comparison to reduce timing leaks on master-key checks.
+/// Constant-time string comparison using fixed-length SHA-256 digests.
 fn constant_time_eq(a: &str, b: &str) -> bool {
-    let a = a.as_bytes();
-    let b = b.as_bytes();
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    reasondb_core::security::constant_time_eq_str(a, b)
 }
 
 /// Extract API key from request headers
@@ -210,7 +201,7 @@ fn required_permission(method: &Method, path: &str) -> Option<Permission> {
     {
         return Some(Permission::Admin);
     }
-    if path.contains("/ingest") {
+    if path.split('/').any(|seg| seg == "ingest") {
         return Some(Permission::Ingest);
     }
     if path.starts_with("/v1/query") || path.starts_with("/v1/search") {
@@ -256,8 +247,8 @@ fn validate_stored_key(
 /// Axum middleware that enforces API key authentication on all routes when
 /// `REASONDB_AUTH_ENABLED=true`.
 ///
-/// Public routes (`/health`, `/metrics`, `/swagger-ui`, `/api-docs`) bypass
-/// auth so monitoring and documentation remain accessible without a key.
+/// Public routes (`/health`, `/swagger-ui`, `/api-docs`) bypass auth.
+/// `/metrics` requires authentication when `REASONDB_AUTH_ENABLED=true`.
 pub async fn auth_middleware<
     R: reasondb_core::llm::ReasoningEngine + Clone + Send + Sync + 'static,
 >(
@@ -265,18 +256,14 @@ pub async fn auth_middleware<
     request: Request,
     next: Next,
 ) -> Response {
-    // Auth disabled — pass through
+    // Auth disabled - pass through
     if !state.config.auth.enabled {
         return next.run(request).await;
     }
 
     // Public paths that never require auth
     let path = request.uri().path().to_owned();
-    if path == "/health"
-        || path == "/metrics"
-        || path.starts_with("/swagger-ui")
-        || path.starts_with("/api-docs")
-    {
+    if path == "/health" || path.starts_with("/swagger-ui") || path.starts_with("/api-docs") {
         return next.run(request).await;
     }
 
@@ -392,6 +379,10 @@ mod tests {
         assert_eq!(
             required_permission(&Method::POST, "/v1/export"),
             Some(Permission::Admin)
+        );
+        assert_eq!(
+            required_permission(&Method::GET, "/v1/tables/ingestion_docs"),
+            Some(Permission::Read)
         );
     }
 

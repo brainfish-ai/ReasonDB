@@ -50,24 +50,34 @@ else
 fi
 
 # ── Start ReasonDB ────────────────────────────────────────────────────────────
-docker pull ${reasondb_image}
+# Write secrets to a root-only env file instead of passing them on docker CLI argv.
+# For internet-facing traffic, terminate TLS 1.3 with hybrid PQ key exchange
+# (e.g. AWS ALB ELBSecurityPolicy-TLS13-1-2-PQ-2025-09, Caddy, Nginx + OpenSSL 3.5,
+# or Cloudflare with X25519MLKEM768 + HSTS) in front of port 4444.
+umask 077
+cat > /etc/reasondb.env <<'__REASONDB_ENV__'
+REASONDB_HOST=0.0.0.0
+REASONDB_PORT=4444
+REASONDB_PATH=/data/reasondb.redb
+REASONDB_LLM_PROVIDER=${llm_provider}
+REASONDB_LLM_API_KEY=${llm_api_key}
+REASONDB_MODEL=${llm_model}
+REASONDB_LLM_BASE_URL=${llm_base_url}
+REASONDB_RATE_LIMIT_RPM=300
+REASONDB_RATE_LIMIT_RPH=5000
+REASONDB_RATE_LIMIT_BURST=30
+REASONDB_WORKER_COUNT=4
+REASONDB_AUTH_ENABLED=${auth_enabled}
+REASONDB_MASTER_KEY=${master_key}
+__REASONDB_ENV__
+chmod 600 /etc/reasondb.env
+
+docker pull '${reasondb_image}'
 
 docker run -d \
   --name reasondb \
   --restart unless-stopped \
   -p 4444:4444 \
   -v /data:/data \
-  -e REASONDB_HOST="0.0.0.0" \
-  -e REASONDB_PORT="4444" \
-  -e REASONDB_PATH="/data/reasondb.redb" \
-  -e REASONDB_LLM_PROVIDER="${llm_provider}" \
-  -e REASONDB_LLM_API_KEY="${llm_api_key}" \
-  -e REASONDB_MODEL="${llm_model}" \
-  -e REASONDB_LLM_BASE_URL="${llm_base_url}" \
-  -e REASONDB_RATE_LIMIT_RPM="300" \
-  -e REASONDB_RATE_LIMIT_RPH="5000" \
-  -e REASONDB_RATE_LIMIT_BURST="30" \
-  -e REASONDB_WORKER_COUNT="4" \
-  -e REASONDB_AUTH_ENABLED="${auth_enabled}" \
-  -e REASONDB_MASTER_KEY="${master_key}" \
-  ${reasondb_image}
+  --env-file /etc/reasondb.env \
+  '${reasondb_image}'

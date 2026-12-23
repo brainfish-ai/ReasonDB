@@ -990,11 +990,15 @@ pub fn connect_page(
     flash: Option<&str>,
 ) -> String {
     let flash_html = flash.map(flash_ok).unwrap_or_default();
-    let key_val = conn.api_key.clone().unwrap_or_default();
+    let key_placeholder = if conn.api_key.is_some() {
+        "Configured (leave blank to keep)"
+    } else {
+        "Optional API key"
+    };
     let body = format!(
         r#"
         <h1 class="page-title">Connect</h1>
-        <p class="page-sub">Point this console at a ReasonDB API. Settings are stored in cookies for this browser.</p>
+        <p class="page-sub">Point this console at a ReasonDB API. Settings are stored in HttpOnly, SameSite=Strict cookies for this browser.</p>
         {flash_html}
         <div class="card">
           <form method="post" action="/connect">
@@ -1005,7 +1009,10 @@ pub fn connect_page(
               </div>
               <div class="field">
                 <label for="api_key">API key (optional)</label>
-                <input id="api_key" name="api_key" type="password" value="{api_key}" autocomplete="off" />
+                <input id="api_key" name="api_key" type="password" value="" placeholder="{key_placeholder}" autocomplete="off" />
+                <label style="display:flex;gap:0.4rem;align-items:center;margin-top:0.35rem;font-weight:normal">
+                  <input type="checkbox" name="clear_api_key" value="1" /> Clear stored API key
+                </label>
               </div>
             </div>
             <p style="margin-top:1rem"><button class="btn" type="submit">Save &amp; test</button></p>
@@ -1013,7 +1020,7 @@ pub fn connect_page(
         </div>
         "#,
         api_url = esc(&conn.api_url),
-        api_key = esc(&key_val),
+        key_placeholder = esc(key_placeholder),
     );
     layout("Connect", "connect", conn, health, &body)
 }

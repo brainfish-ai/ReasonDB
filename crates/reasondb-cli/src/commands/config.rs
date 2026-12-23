@@ -189,13 +189,10 @@ impl ReasonDBConfig {
     }
 }
 
-/// Mask an API key for display (show first 8 and last 4 chars)
-fn mask_key(key: &str) -> String {
-    if key.len() > 16 {
-        format!("{}...{}", &key[..8], &key[key.len() - 4..])
-    } else {
-        "********".to_string()
-    }
+/// Mask an API key for display with a constant sentinel so no prefix/suffix leaks
+/// and multibyte UTF-8 keys never panic.
+fn mask_key(_key: &str) -> String {
+    "****".to_string()
 }
 
 /// Config subcommands

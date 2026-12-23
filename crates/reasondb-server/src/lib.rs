@@ -125,7 +125,7 @@ pub fn create_server<R: ReasoningEngine + Clone + Send + Sync + 'static>(
             state.config.rate_limit.burst_size
         );
         app = app.layer(axum::middleware::from_fn_with_state(
-            state.rate_limit_store.clone(),
+            state.clone(),
             ratelimit::rate_limit_middleware,
         ));
     }
@@ -178,6 +178,8 @@ pub fn init_logging(verbose: bool, json: bool) {
 
 /// Run the ReasonDB server with default configuration from environment
 pub async fn run_server() -> anyhow::Result<()> {
+    reasondb_core::security::install_default_crypto_provider();
+    reasondb_core::security::warn_if_no_encryption_key("llm_settings");
     let host = std::env::var("REASONDB_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let port: u16 = std::env::var("REASONDB_PORT")
         .ok()
@@ -386,7 +388,11 @@ pub async fn run_server() -> anyhow::Result<()> {
 
     info!("Server listening on http://{}", addr);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }

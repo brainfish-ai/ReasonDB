@@ -64,6 +64,11 @@ clap = { version = "4", features = ["derive", "env"] }
 # File handling
 tempfile = "3"
 url = { workspace = true }
+rustls.workspace = true
+tokio-rustls.workspace = true
+ipnet.workspace = true
+zeroize.workspace = true
+reqwest.workspace = true
 
 # OpenAPI documentation (utoipa-swagger-ui 9 tracks axum 0.8 + utoipa 5)
 utoipa = { version = "5", features = ["axum_extras"] }

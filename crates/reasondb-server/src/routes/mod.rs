@@ -85,10 +85,15 @@ fn v1_routes<R: ReasoningEngine + Clone + Send + Sync + 'static>(
         .route("/jobs/{id}", get(jobs::get_job::<R>))
         // Search
         .route("/search", post(search::search::<R>))
-        // RQL Query
-        .route("/query", post(query::execute_query::<R>))
-        .route("/query/stream", post(query::execute_query_stream::<R>))
-        .route("/query/validate", post(query::validate_query::<R>))
+        // RQL Query (tight 256 KB body limit independent of file upload cap)
+        .merge(
+            Router::new()
+                .route("/query", post(query::execute_query::<R>))
+                .route("/query/stream", post(query::execute_query_stream::<R>))
+                .route("/query/validate", post(query::validate_query::<R>))
+                .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
+                .layer(tower_http::limit::RequestBodyLimitLayer::new(256 * 1024)),
+        )
         // Query Traces
         .route("/tables/{id}/traces", get(query::list_traces::<R>))
         .route("/tables/{id}/traces/{trace_id}", get(query::get_trace::<R>))

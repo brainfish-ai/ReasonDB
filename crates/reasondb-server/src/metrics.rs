@@ -86,7 +86,7 @@ pub async fn metrics_middleware(request: Request<Body>, next: Next) -> Response 
         .extensions()
         .get::<MatchedPath>()
         .map(|p| p.as_str().to_string())
-        .unwrap_or_else(|| request.uri().path().to_string());
+        .unwrap_or_else(|| "__unmatched__".to_string());
 
     // Track in-flight requests
     gauge!("reasondb_http_requests_in_flight").increment(1.0);

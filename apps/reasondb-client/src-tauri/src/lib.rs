@@ -18,12 +18,18 @@ async fn execute_reason_stream(
     api_key: Option<String>,
     on_progress: Channel<Value>,
 ) -> Result<Value, String> {
+    let trimmed_base = base_url.trim().trim_end_matches('/');
+    let parsed = url::Url::parse(trimmed_base).map_err(|e| format!("Invalid server URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Only http:// and https:// server URLs are allowed".to_string());
+    }
+
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .map_err(|e| e.to_string())?;
 
-    let url = format!("{}/v1/query/stream", base_url);
+    let url = format!("{}/v1/query/stream", trimmed_base);
 
     let mut req = client
         .post(&url)
@@ -114,6 +120,7 @@ async fn execute_reason_stream(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_shell::init())

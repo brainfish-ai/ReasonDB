@@ -133,10 +133,10 @@ impl ApiKey {
         self.is_active && !self.is_expired()
     }
 
-    /// Verify a raw key against this stored key
+    /// Verify a raw key against this stored key in constant time.
     pub fn verify(&self, raw_key: &str) -> bool {
         let hash = hash_api_key(raw_key);
-        self.key_hash == hash && self.is_valid()
+        crate::security::constant_time_eq_str(&self.key_hash, &hash) && self.is_valid()
     }
 
     /// Update last used timestamp
@@ -198,15 +198,17 @@ fn generate_id(len: usize) -> String {
         .collect()
 }
 
-/// Generate a raw API key with the specified prefix
+/// Generate a raw API key with >= 256 bits of CSPRNG entropy (128-bit Grover security).
 fn generate_raw_key(prefix: KeyPrefix) -> String {
-    // Format: rdb_live_<32 random chars><3 char checksum>
-    let random_part = generate_id(32);
-    let full = format!("{}{}", prefix.as_str(), random_part);
+    use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
-    // Add simple checksum (last 3 chars based on hash)
-    let checksum = &hash_api_key(&full)[..3];
-    format!("{}{}", full, checksum)
+    let rng = SystemRandom::new();
+    let mut secret_bytes = [0u8; 32];
+    rng.fill(&mut secret_bytes)
+        .expect("OS CSPRNG failed while generating API key");
+    let encoded = URL_SAFE_NO_PAD.encode(secret_bytes); // 43 URL-safe base64 chars
+    format!("{}{}", prefix.as_str(), encoded)
 }
 
 #[cfg(test)]
@@ -220,7 +222,8 @@ mod tests {
         let (key, raw) = ApiKey::generate("Test Key".into(), KeyPrefix::Test, perms);
 
         assert!(raw.starts_with("rdb_test_"));
-        assert_eq!(raw.len(), 44);
+        // rdb_test_ (9) + 43 chars base64url (256-bit entropy) = 52 chars
+        assert_eq!(raw.len(), 52);
         assert!(key.verify(&raw));
         assert!(key.is_valid());
     }

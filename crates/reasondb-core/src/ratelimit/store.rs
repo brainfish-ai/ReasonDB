@@ -59,9 +59,16 @@ pub struct RateLimitStore {
     cleanup_interval: Duration,
     /// Entry expiry time
     entry_expiry: Duration,
+    /// Maximum tracked client buckets to prevent unbounded memory growth
+    max_entries: usize,
+    /// Keyed HMAC-SHA-256 hasher so raw API keys never persist to memory or redb
+    key_hasher: crate::security::KeyHasher,
 }
 
 impl RateLimitStore {
+    /// Default maximum number of tracked rate-limit buckets.
+    pub const DEFAULT_MAX_ENTRIES: usize = 10_000;
+
     /// Create a new rate limit store
     pub fn new(config: RateLimitConfig) -> Self {
         Self {
@@ -70,6 +77,30 @@ impl RateLimitStore {
             custom_configs: RwLock::new(HashMap::new()),
             cleanup_interval: Duration::from_secs(300), // 5 minutes
             entry_expiry: Duration::from_secs(3600),    // 1 hour
+            max_entries: Self::DEFAULT_MAX_ENTRIES,
+            key_hasher: crate::security::global_key_hasher().clone(),
+        }
+    }
+
+    /// Create a store with an explicit max bucket cap (useful for tests).
+    pub fn with_max_entries(mut self, max_entries: usize) -> Self {
+        self.max_entries = max_entries.max(1);
+        self
+    }
+
+    /// Hash a raw API key / master key into an opaque HMAC-SHA-256 identifier.
+    pub fn hash_key_id(&self, raw_key: &str) -> String {
+        self.key_hasher.hash_key_id(raw_key)
+    }
+
+    fn normalize_client_id(&self, client: &ClientId) -> ClientId {
+        match client {
+            ClientId::ApiKey(k) => ClientId::ApiKey(self.key_hasher.hash_key_id(k)),
+            ClientId::IpAddress(ip) => ClientId::IpAddress(ip.clone()),
+            ClientId::KeyAndIp { key, ip } => ClientId::KeyAndIp {
+                key: self.key_hasher.hash_key_id(key),
+                ip: ip.clone(),
+            },
         }
     }
 
@@ -79,11 +110,26 @@ impl RateLimitStore {
             return RateLimitResult::unlimited();
         }
 
+        let client = self.normalize_client_id(client);
         let mut buckets = self.buckets.write().unwrap();
+
+        if !buckets.contains_key(&client) && buckets.len() >= self.max_entries {
+            let now = Instant::now();
+            buckets.retain(|_, entry| now.duration_since(entry.last_access) < self.entry_expiry);
+            if buckets.len() >= self.max_entries {
+                if let Some(oldest_key) = buckets
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_access)
+                    .map(|(k, _)| k.clone())
+                {
+                    buckets.remove(&oldest_key);
+                }
+            }
+        }
 
         // Get or create entry
         let entry = buckets.entry(client.clone()).or_insert_with(|| {
-            let config = self.get_config(client);
+            let config = self.get_config(&client);
             let limiter = RateLimiter::new(config.clone());
             RateLimitEntry {
                 bucket: limiter.create_bucket(),
@@ -110,6 +156,7 @@ impl RateLimitStore {
 
     /// Set custom rate limit config for a client
     pub fn set_custom_config(&self, client: ClientId, config: RateLimitConfig) {
+        let client = self.normalize_client_id(&client);
         let mut custom = self.custom_configs.write().unwrap();
         custom.insert(client.clone(), config.clone());
 
@@ -124,12 +171,13 @@ impl RateLimitStore {
 
     /// Remove custom config for a client
     pub fn remove_custom_config(&self, client: &ClientId) {
+        let client = self.normalize_client_id(client);
         let mut custom = self.custom_configs.write().unwrap();
-        custom.remove(client);
+        custom.remove(&client);
 
         // Reset bucket to default config
         let mut buckets = self.buckets.write().unwrap();
-        if let Some(entry) = buckets.get_mut(client) {
+        if let Some(entry) = buckets.get_mut(&client) {
             entry.config = self.default_limiter.config().clone();
             entry.bucket = self.default_limiter.create_bucket();
         }
@@ -137,9 +185,10 @@ impl RateLimitStore {
 
     /// Get current status for a client without consuming tokens
     pub fn status(&self, client: &ClientId) -> RateLimitResult {
+        let client = self.normalize_client_id(client);
         let buckets = self.buckets.read().unwrap();
 
-        if let Some(entry) = buckets.get(client) {
+        if let Some(entry) = buckets.get(&client) {
             let config = &entry.config;
             // Clone the bucket to check without modifying
             let mut bucket_clone = entry.bucket.clone();
@@ -193,7 +242,7 @@ impl RateLimitStore {
         buckets
             .iter()
             .map(|(client_id, entry)| {
-                let key = match client_id {
+                let key = match self.normalize_client_id(client_id) {
                     ClientId::ApiKey(k) => format!("key:{}", k),
                     ClientId::IpAddress(ip) => format!("ip:{}", ip),
                     ClientId::KeyAndIp { key, ip } => format!("keyip:{}:{}", key, ip),
@@ -374,7 +423,8 @@ mod tests {
         assert_eq!(snapshots.len(), 2);
 
         let keys: Vec<&str> = snapshots.iter().map(|(k, _)| k.as_str()).collect();
-        assert!(keys.contains(&"key:api_key_1"));
+        assert!(keys.iter().any(|k| k.starts_with("key:hmac:")));
+        assert!(!keys.iter().any(|k| k.contains("api_key_1")));
         assert!(keys.contains(&"ip:192.168.1.1"));
 
         for (_, snap) in &snapshots {
@@ -529,5 +579,21 @@ mod tests {
         let store2 = RateLimitStore::new(config);
         store2.import_snapshots(&exported);
         assert_eq!(store2.client_count(), 2);
+    }
+
+    #[test]
+    fn test_max_entries_evicts_oldest() {
+        let store = RateLimitStore::new(RateLimitConfig {
+            requests_per_minute: 60,
+            requests_per_hour: 0,
+            burst_size: 10,
+            enabled: true,
+        })
+        .with_max_entries(3);
+
+        for i in 0..10 {
+            store.check(&ClientId::from_ip(format!("203.0.113.{}", i)));
+        }
+        assert!(store.client_count() <= 3);
     }
 }

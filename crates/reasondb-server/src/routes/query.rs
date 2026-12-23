@@ -1040,10 +1040,12 @@ pub async fn list_traces<R: ReasoningEngine + Clone + Send + Sync + 'static>(
 ) -> Result<Json<Vec<QueryTraceSummary>>, ApiError> {
     let table_id = state.store.resolve_table_id(&id).map_err(ApiError::from)?;
 
+    const MAX_TRACE_LIMIT: usize = 200;
     let limit: usize = params
         .get("limit")
         .and_then(|v| v.parse().ok())
-        .unwrap_or(50);
+        .unwrap_or(50)
+        .min(MAX_TRACE_LIMIT);
 
     let summaries = state
         .store

@@ -25,10 +25,11 @@ pub fn hash_api_key(key: &str) -> String {
     hex::encode(result)
 }
 
-/// Validate API key format
+/// Validate API key format (accepts new 256-bit 52-char keys and legacy 44-char keys)
 pub fn validate_key_format(key: &str) -> Result<KeyPrefix, ReasonDBError> {
-    if key.len() != 44 {
-        // rdb_live_ (9) + 32 chars + 3 for checksum
+    if key.len() != 44 && key.len() != 52 {
+        // Legacy: rdb_live_ (9) + 32 chars + 3 checksum = 44
+        // Current: rdb_live_ (9) + 43 base64url chars (32 bytes CSPRNG) = 52
         return Err(ReasonDBError::Auth("Invalid API key format".into()));
     }
 

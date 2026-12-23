@@ -201,4 +201,28 @@ describe('ReasonDBClient browser transport', () => {
     await expect(run()).rejects.toThrow('LLM unavailable')
     await expect(run()).rejects.toThrow(/closed before/)
   })
+
+  it('does not embed raw API key strings in RequestCache map keys', async () => {
+    const { requestCache } = await import('./api')
+    requestCache.clear()
+    const secret = 'rdb_live_super_secret_cache_key_check_999'
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ tables: [{ id: 't1', name: 't1', document_count: 1, total_nodes: 1 }], total: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    ) as typeof fetch
+    const client = createClientFromConnection({
+      host: 'localhost',
+      port: 4444,
+      apiKey: secret,
+      ssl: false,
+    })
+    await client.listTables()
+    const internalKeys = Array.from((requestCache as unknown as { cache: Map<string, unknown> }).cache.keys())
+    expect(internalKeys.length).toBeGreaterThan(0)
+    for (const k of internalKeys) {
+      expect(k).not.toContain(secret)
+    }
+  })
 })

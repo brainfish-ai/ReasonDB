@@ -56,16 +56,65 @@ pub fn config_routes(state: Arc<AppState<DynamicReasoner>>) -> Router {
 
     if state.config.rate_limit.enabled {
         router = router.layer(axum::middleware::from_fn_with_state(
-            state.rate_limit_store.clone(),
+            state.clone(),
             crate::ratelimit::rate_limit_middleware,
         ));
     }
+
+    router = router.layer(axum::middleware::from_fn(
+        crate::metrics::metrics_middleware,
+    ));
+    router = router.layer(tower_http::trace::TraceLayer::new_for_http());
 
     if let Some(layer) = cors_layer {
         router = router.layer(layer);
     }
 
     router
+}
+
+fn validate_llm_base_url(cfg: &reasondb_core::llm::config::LlmModelConfig) -> ApiResult<()> {
+    if let Some(ref url) = cfg.base_url {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            let allow_private = reasondb_core::security::allow_private_llm_base_urls();
+            reasondb_core::security::validate_outbound_url(trimmed, allow_private).map_err(
+                |e| {
+                    ApiError::BadRequest(format!(
+                        "Invalid or disallowed LLM base_url: {} (set {} = true to allow private/local endpoints)",
+                        e,
+                        reasondb_core::security::ALLOW_PRIVATE_LLM_BASE_URLS_ENV
+                    ))
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn redact_llm_error(err: &str, cfg: &reasondb_core::llm::config::LlmModelConfig) -> String {
+    let scrubbed = reasondb_core::security::redact_secret_from_text(err, cfg.api_key.as_deref());
+    // Never echo raw upstream provider HTTP error bodies back to callers, because
+    // providers commonly echo partially masked API keys (e.g. `sk-abc***1234`).
+    if let Some(pos) = scrubbed.find("ProviderResponseError:") {
+        let after = scrubbed[pos + "ProviderResponseError:".len()..].trim();
+        let status_summary = after.split(':').next().unwrap_or("").trim();
+        let prefix = scrubbed[..pos].trim().trim_end_matches(':');
+        if !status_summary.is_empty() && status_summary.len() <= 48 && !status_summary.contains('{')
+        {
+            return format!("{}: {} (upstream body redacted)", prefix, status_summary);
+        }
+        return format!("{}: upstream error (details redacted)", prefix);
+    }
+    if let Some(brace) = scrubbed.find('{') {
+        let prefix = scrubbed[..brace].trim().trim_end_matches(':');
+        if !prefix.is_empty() {
+            return format!("{}: upstream error (details redacted)", prefix);
+        }
+        return "Upstream provider error (details redacted)".to_string();
+    }
+    let truncated: String = scrubbed.chars().take(240).collect();
+    truncated
 }
 
 /// GET /v1/config/llm — return current settings (keys masked)
@@ -98,13 +147,21 @@ async fn put_llm_config(
         .map_err(|e| ApiError::Internal(format!("Failed to read LLM settings: {}", e)))?
     {
         LlmSettings {
-            ingestion: settings.ingestion.unmask_with(&stored.ingestion),
-            retrieval: settings.retrieval.unmask_with(&stored.retrieval),
+            ingestion: settings
+                .ingestion
+                .unmask_with(&stored.ingestion)
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+            retrieval: settings
+                .retrieval
+                .unmask_with(&stored.retrieval)
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?,
         }
     } else {
         settings
     };
 
+    validate_llm_base_url(&settings.ingestion)?;
+    validate_llm_base_url(&settings.retrieval)?;
     validate_settings(&settings)?;
 
     let reasoner = state.reasoner.as_ref();
@@ -143,7 +200,10 @@ async fn patch_llm_config(
     let reasoner = state.reasoner.as_ref();
 
     if let Some(ingestion) = patch.ingestion {
-        let ingestion = ingestion.unmask_with(&current.ingestion);
+        let ingestion = ingestion
+            .unmask_with(&current.ingestion)
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        validate_llm_base_url(&ingestion)?;
         let new_r = build_reasoner(&ingestion)
             .map_err(|e| ApiError::BadRequest(format!("Invalid ingestion config: {}", e)))?;
         reasoner.swap_ingestion(new_r);
@@ -155,7 +215,10 @@ async fn patch_llm_config(
     }
 
     if let Some(retrieval) = patch.retrieval {
-        let retrieval = retrieval.unmask_with(&current.retrieval);
+        let retrieval = retrieval
+            .unmask_with(&current.retrieval)
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        validate_llm_base_url(&retrieval)?;
         let new_r = build_reasoner(&retrieval)
             .map_err(|e| ApiError::BadRequest(format!("Invalid retrieval config: {}", e)))?;
         reasoner.swap_retrieval(new_r);
@@ -226,7 +289,9 @@ async fn test_llm_config(
             let base_retrieval = stored.as_ref().map(|s| &s.retrieval);
 
             let ing = match (b.ingestion, base_ingestion) {
-                (Some(cfg), Some(base)) => cfg.unmask_with(base),
+                (Some(cfg), Some(base)) => cfg
+                    .unmask_with(base)
+                    .map_err(|e| ApiError::BadRequest(e.to_string()))?,
                 (Some(cfg), None) => cfg,
                 (None, Some(base)) => base.clone(),
                 (None, None) => {
@@ -237,7 +302,9 @@ async fn test_llm_config(
                 }
             };
             let ret = match (b.retrieval, base_retrieval) {
-                (Some(cfg), Some(base)) => cfg.unmask_with(base),
+                (Some(cfg), Some(base)) => cfg
+                    .unmask_with(base)
+                    .map_err(|e| ApiError::BadRequest(e.to_string()))?,
                 (Some(cfg), None) => cfg,
                 (None, Some(base)) => base.clone(),
                 (None, None) => {
@@ -259,10 +326,21 @@ async fn test_llm_config(
         }
     };
 
-    let ingestion_reasoner = build_reasoner(&ingestion_config)
-        .map_err(|e| ApiError::BadRequest(format!("Cannot build ingestion reasoner: {}", e)))?;
-    let retrieval_reasoner = build_reasoner(&retrieval_config)
-        .map_err(|e| ApiError::BadRequest(format!("Cannot build retrieval reasoner: {}", e)))?;
+    validate_llm_base_url(&ingestion_config)?;
+    validate_llm_base_url(&retrieval_config)?;
+
+    let ingestion_reasoner = build_reasoner(&ingestion_config).map_err(|e| {
+        ApiError::BadRequest(format!(
+            "Cannot build ingestion reasoner: {}",
+            redact_llm_error(&e.to_string(), &ingestion_config)
+        ))
+    })?;
+    let retrieval_reasoner = build_reasoner(&retrieval_config).map_err(|e| {
+        ApiError::BadRequest(format!(
+            "Cannot build retrieval reasoner: {}",
+            redact_llm_error(&e.to_string(), &retrieval_config)
+        ))
+    })?;
 
     let test_ctx = SummarizationContext {
         title: Some("test".into()),
@@ -290,7 +368,7 @@ async fn test_llm_config(
                 },
                 Ok(Err(e)) => LlmTestStatus {
                     ok: false,
-                    error: Some(e.to_string()),
+                    error: Some(redact_llm_error(&e.to_string(), &ingestion_config)),
                     latency_ms: Some(elapsed),
                 },
                 Err(_) => LlmTestStatus {
@@ -316,7 +394,7 @@ async fn test_llm_config(
                 },
                 Ok(Err(e)) => LlmTestStatus {
                     ok: false,
-                    error: Some(e.to_string()),
+                    error: Some(redact_llm_error(&e.to_string(), &retrieval_config)),
                     latency_ms: Some(elapsed),
                 },
                 Err(_) => LlmTestStatus {

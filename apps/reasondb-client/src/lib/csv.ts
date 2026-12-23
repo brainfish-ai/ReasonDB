@@ -4,8 +4,13 @@ function toText(value: unknown): string {
   return String(value)
 }
 
+function neutralizeFormula(text: string): string {
+  return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
+}
+
 function quote(text: string): string {
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+  const safe = neutralizeFormula(text)
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
 export function toCsv(columns: string[], rows: Record<string, unknown>[]): string {

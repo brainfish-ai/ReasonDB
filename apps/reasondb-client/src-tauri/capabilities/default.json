@@ -21,17 +21,6 @@
     "store:allow-delete",
     "store:allow-save",
     "store:allow-load",
-    "shell:allow-open",
-    {
-      "identifier": "shell:allow-execute",
-      "allow": [
-        {
-          "name": "curl",
-          "cmd": "curl",
-          "args": true,
-          "sidecar": false
-        }
-      ]
-    }
+    "shell:allow-open"
   ]
 }

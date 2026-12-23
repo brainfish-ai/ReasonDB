@@ -128,6 +128,13 @@ impl CorsConfig {
             header::ACCEPT,
         ];
 
+        let expose = [
+            header::CONTENT_TYPE,
+            HeaderName::from_static("x-ratelimit-limit"),
+            HeaderName::from_static("x-ratelimit-remaining"),
+            header::RETRY_AFTER,
+        ];
+
         match &self.mode {
             CorsMode::Disabled => None,
             CorsMode::Any => Some(
@@ -135,7 +142,7 @@ impl CorsConfig {
                     .allow_origin(Any)
                     .allow_methods(methods)
                     .allow_headers(headers)
-                    .expose_headers([header::CONTENT_TYPE])
+                    .expose_headers(expose)
                     .max_age(Duration::from_secs(600)),
             ),
             CorsMode::Origins(origins) => {
@@ -150,7 +157,7 @@ impl CorsConfig {
                     .allow_origin(AllowOrigin::list(values))
                     .allow_methods(methods)
                     .allow_headers(headers)
-                    .expose_headers([header::CONTENT_TYPE])
+                    .expose_headers(expose)
                     .max_age(Duration::from_secs(600));
                 if self.allow_credentials {
                     Some(layer.allow_credentials(true))
