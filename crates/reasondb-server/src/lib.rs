@@ -55,6 +55,7 @@
 //! ```
 
 pub mod auth;
+pub mod cors;
 pub mod error;
 pub mod jobs;
 pub mod metrics;
@@ -66,6 +67,7 @@ pub mod routes;
 pub mod state;
 
 pub use auth::auth_middleware;
+pub use cors::{CorsConfig, CorsMode};
 pub use error::{ApiError, ApiResult, ErrorResponse};
 pub use metrics::{init_metrics, metrics_handler, metrics_middleware};
 #[cfg(feature = "telemetry")]
@@ -88,11 +90,7 @@ use reasondb_core::{
     text_index::TextIndex,
 };
 use std::sync::Arc;
-use tower_http::{
-    cors::{Any, CorsLayer},
-    limit::RequestBodyLimitLayer,
-    trace::TraceLayer,
-};
+use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
 use tracing::{info, warn, Level};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 use utoipa::OpenApi;
@@ -144,12 +142,9 @@ pub fn create_server<R: ReasoningEngine + Clone + Send + Sync + 'static>(
     app = app.layer(DefaultBodyLimit::max(state.config.max_upload_size));
 
     if state.config.enable_cors {
-        app = app.layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        );
+        if let Some(cors_layer) = state.config.cors.build_layer() {
+            app = app.layer(cors_layer);
+        }
     }
 
     app
@@ -245,13 +240,22 @@ pub async fn run_server() -> anyhow::Result<()> {
         info!("Clustering enabled - Node: {}", cluster_config.node_id);
     }
 
+    // Load CORS configuration from environment (opt-in)
+    let cors_config = CorsConfig::from_env();
+    if cors_config.is_enabled() {
+        info!("CORS enabled: {:?}", cors_config.mode);
+    } else {
+        info!("CORS disabled (set REASONDB_CORS_ORIGINS to allow browser origins)");
+    }
+
     // Create server config
     let config = ServerConfig {
         host: host.clone(),
         port,
         db_path: database.clone(),
         max_upload_size: 100 * 1024 * 1024,
-        enable_cors: true,
+        enable_cors: cors_config.is_enabled(),
+        cors: cors_config,
         generate_summaries: true,
         chunk_strategy: std::env::var("REASONDB_CHUNK_STRATEGY")
             .unwrap_or_else(|_| "markdown_aware".to_string()),

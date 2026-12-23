@@ -13,7 +13,7 @@ use reasondb_core::{
     text_index::TextIndex,
 };
 use reasondb_server::{
-    create_server, init_metrics, jobs, routes, AppState, AuthConfig, ClusterNodeConfig,
+    create_server, init_metrics, jobs, routes, AppState, AuthConfig, ClusterNodeConfig, CorsConfig,
     RateLimitConfig, ServerConfig,
 };
 use std::sync::Arc;
@@ -106,6 +106,14 @@ struct Args {
     /// Enable clustering
     #[arg(long, env = "REASONDB_CLUSTER_ENABLED")]
     cluster_enabled: bool,
+
+    /// Comma-separated allowed CORS origins (or '*' without credentials). Disabled when unset.
+    #[arg(long, env = "REASONDB_CORS_ORIGINS")]
+    cors_origins: Option<String>,
+
+    /// Allow credentials on explicit-origin CORS requests (ignored for wildcard '*')
+    #[arg(long, env = "REASONDB_CORS_ALLOW_CREDENTIALS", default_value = "false")]
+    cors_allow_credentials: bool,
 
     /// Node ID for clustering
     #[arg(long, env = "REASONDB_NODE_ID")]
@@ -239,13 +247,22 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    let cors_config =
+        CorsConfig::from_raw(args.cors_origins.as_deref(), args.cors_allow_credentials);
+    if cors_config.is_enabled() {
+        info!("CORS enabled: {:?}", cors_config.mode);
+    } else {
+        info!("CORS disabled (set REASONDB_CORS_ORIGINS to allow browser origins)");
+    }
+
     // Create server config
     let config = ServerConfig {
         host: args.host.clone(),
         port: args.port,
         db_path: args.database.clone(),
         max_upload_size: args.max_upload_mb * 1024 * 1024,
-        enable_cors: true,
+        enable_cors: cors_config.is_enabled(),
+        cors: cors_config,
         generate_summaries: !args.no_summaries,
         chunk_strategy: args.chunk_strategy.clone(),
         auth: auth_config,
