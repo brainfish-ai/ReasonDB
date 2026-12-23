@@ -587,18 +587,25 @@ impl Reasoner {
                 let http_client = ReqwestClient::new();
                 let response = http_client
                     .post(format!(
-                        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
                     ))
+                    .header("x-goog-api-key", api_key)
                     .json(&request_body)
                     .send()
                     .await
-                    .map_err(|e| ReasonError::Reasoning(format!("Gemini HTTP error: {e}")))?;
+                    .map_err(|e| {
+                        ReasonError::Reasoning(format!(
+                            "Gemini HTTP error: {}",
+                            crate::security::redact_secret_from_text(&e.to_string(), Some(api_key))
+                        ))
+                    })?;
 
                 if !response.status().is_success() {
                     let status = response.status();
                     let body = response.text().await.unwrap_or_default();
+                    let safe_body = crate::security::redact_secret_from_text(&body, Some(api_key));
                     return Err(ReasonError::Reasoning(format!(
-                        "Gemini extraction error: HTTP {status}: {body}"
+                        "Gemini extraction error: HTTP {status}: {safe_body}"
                     )));
                 }
 
@@ -948,18 +955,25 @@ impl Reasoner {
                 let http_client = ReqwestClient::new();
                 let response = http_client
                     .post(format!(
-                        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
                     ))
+                    .header("x-goog-api-key", api_key)
                     .json(&request_body)
                     .send()
                     .await
-                    .map_err(|e| ReasonError::Reasoning(format!("Gemini HTTP error: {e}")))?;
+                    .map_err(|e| {
+                        ReasonError::Reasoning(format!(
+                            "Gemini HTTP error: {}",
+                            crate::security::redact_secret_from_text(&e.to_string(), Some(api_key))
+                        ))
+                    })?;
 
                 if !response.status().is_success() {
                     let status = response.status();
                     let body = response.text().await.unwrap_or_default();
+                    let safe_body = crate::security::redact_secret_from_text(&body, Some(api_key));
                     return Err(ReasonError::Reasoning(format!(
-                        "Gemini completion error: HTTP {status} — {body}"
+                        "Gemini completion error: HTTP {status}: {safe_body}"
                     )));
                 }
 

@@ -88,6 +88,17 @@ impl NetworkMessage {
     }
 }
 
+/// HTTP header carrying the shared cluster authentication token.
+pub const CLUSTER_TOKEN_HEADER: &str = "x-reasondb-cluster-token";
+
+/// Verify a cluster RPC token in constant time over fixed-length SHA-256 digests.
+pub fn verify_cluster_token(provided: Option<&str>, expected: Option<&str>) -> bool {
+    match (provided, expected) {
+        (Some(p), Some(e)) if !e.is_empty() => crate::security::constant_time_eq_str(p, e),
+        _ => false,
+    }
+}
+
 /// Network client for sending messages to other nodes
 #[derive(Debug, Clone)]
 pub struct NetworkClient {
@@ -95,15 +106,83 @@ pub struct NetworkClient {
     peers: Arc<RwLock<HashMap<String, SocketAddr>>>,
     /// Request timeout
     timeout: std::time::Duration,
+    /// Shared HTTP client (configured with PQ TLS 1.3 / mTLS when enabled)
+    http: reqwest::Client,
+    /// Whether Raft RPC uses HTTPS (TLS 1.3 / mTLS)
+    use_tls: bool,
+    /// Optional shared authentication token for defense in depth
+    cluster_token: Option<String>,
+    /// Explicit opt-in for plaintext unauthenticated non-loopback cluster RPC (dev only)
+    allow_insecure_non_loopback: bool,
 }
 
 impl NetworkClient {
-    /// Create a new network client
+    /// Create a new network client configured from environment variables:
+    /// - `REASONDB_RAFT_TLS_CA`, `REASONDB_RAFT_TLS_CERT`, `REASONDB_RAFT_TLS_KEY`
+    /// - `REASONDB_CLUSTER_TOKEN`
+    /// - `REASONDB_RAFT_ALLOW_INSECURE` (defaults to false)
     pub fn new() -> Self {
+        let timeout = std::time::Duration::from_secs(5);
+        let ca_path = std::env::var("REASONDB_RAFT_TLS_CA")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from);
+        let cert_path = std::env::var("REASONDB_RAFT_TLS_CERT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from);
+        let key_path = std::env::var("REASONDB_RAFT_TLS_KEY")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from);
+        let cluster_token = std::env::var("REASONDB_CLUSTER_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let allow_insecure_non_loopback = std::env::var("REASONDB_RAFT_ALLOW_INSECURE")
+            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+            .unwrap_or(false);
+
+        let tls_client_config = if ca_path.is_some() || cert_path.is_some() || key_path.is_some() {
+            match crate::security::build_pq_client_config(
+                ca_path.as_deref(),
+                cert_path.as_deref(),
+                key_path.as_deref(),
+            ) {
+                Ok(cfg) => Some(cfg),
+                Err(e) => {
+                    tracing::error!("Failed to initialize Raft PQ TLS client config: {}", e);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let use_tls = tls_client_config.is_some();
+        let mut builder = reqwest::Client::builder().timeout(timeout);
+        if let Some(tls_cfg) = tls_client_config {
+            builder = builder.tls_backend_preconfigured(tls_cfg);
+        }
+        let http = builder.build().unwrap_or_else(|_| reqwest::Client::new());
+
         Self {
             peers: Arc::new(RwLock::new(HashMap::new())),
-            timeout: std::time::Duration::from_secs(5),
+            timeout,
+            http,
+            use_tls,
+            cluster_token,
+            allow_insecure_non_loopback,
         }
+    }
+
+    /// Returns whether this client uses TLS 1.3 for inter-node RPC.
+    pub fn uses_tls(&self) -> bool {
+        self.use_tls
+    }
+
+    /// Return the configured timeout.
+    pub fn timeout(&self) -> std::time::Duration {
+        self.timeout
     }
 
     /// Add a peer
@@ -145,17 +224,30 @@ impl NetworkClient {
         addr: SocketAddr,
         message: NetworkMessage,
     ) -> Result<NetworkMessage, NetworkError> {
-        // Create HTTP client and send message
-        let client = reqwest::Client::builder()
-            .timeout(self.timeout)
-            .build()
-            .map_err(|e| NetworkError::ConnectionFailed(e.to_string()))?;
+        // Refuse unauthenticated plaintext RPC to non-loopback peers unless explicitly opted in.
+        if !addr.ip().is_loopback()
+            && !self.use_tls
+            && self.cluster_token.is_none()
+            && !self.allow_insecure_non_loopback
+        {
+            return Err(NetworkError::InsecureTransport(format!(
+                "Refusing plaintext unauthenticated Raft RPC to non-loopback peer {}. Configure REASONDB_RAFT_TLS_* (mTLS) or REASONDB_CLUSTER_TOKEN.",
+                addr
+            )));
+        }
 
-        let url = format!("http://{}/raft", addr);
-        let response = client
+        let scheme = if self.use_tls { "https" } else { "http" };
+        let url = format!("{}://{}/raft", scheme, addr);
+        let mut req = self
+            .http
             .post(&url)
             .body(message.to_bytes())
-            .header("Content-Type", "application/octet-stream")
+            .header("Content-Type", "application/octet-stream");
+        if let Some(ref token) = self.cluster_token {
+            req = req.header(CLUSTER_TOKEN_HEADER, token);
+        }
+
+        let response = req
             .send()
             .await
             .map_err(|e| NetworkError::ConnectionFailed(e.to_string()))?;
@@ -259,6 +351,8 @@ pub enum NetworkError {
     InvalidResponse,
     #[error("Timeout")]
     Timeout,
+    #[error("Insecure transport: {0}")]
+    InsecureTransport(String),
 }
 
 #[cfg(test)]
@@ -307,5 +401,26 @@ mod tests {
         client.remove_peer(&NodeId::new("node-1")).await;
         let peers = client.get_peers().await;
         assert_eq!(peers.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_refuses_insecure_non_loopback_rpc() {
+        let client = NetworkClient::new();
+        let err = client
+            .send_to_addr(
+                "10.0.0.9:4445".parse().unwrap(),
+                NetworkMessage::StatusRequest,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, NetworkError::InsecureTransport(_)));
+    }
+
+    #[test]
+    fn test_verify_cluster_token() {
+        assert!(verify_cluster_token(Some("tok-123"), Some("tok-123")));
+        assert!(!verify_cluster_token(Some("tok-124"), Some("tok-123")));
+        assert!(!verify_cluster_token(None, Some("tok-123")));
+        assert!(!verify_cluster_token(Some(""), Some("")));
     }
 }

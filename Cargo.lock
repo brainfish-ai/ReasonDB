@@ -381,6 +381,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
 dependencies = [
  "aws-lc-sys",
+ "untrusted 0.7.1",
  "zeroize",
 ]
 
@@ -3169,7 +3170,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -3973,12 +3973,6 @@ dependencies = [
  "cfg-if",
  "rayon",
 ]
-
-[[package]]
-name = "md5"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
 
 [[package]]
 name = "measure_time"
@@ -5609,7 +5603,8 @@ version = "0.2.1"
 dependencies = [
  "futures-util",
  "log",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
@@ -5617,6 +5612,7 @@ dependencies = [
  "tauri-plugin-log",
  "tauri-plugin-shell",
  "tauri-plugin-store",
+ "url",
 ]
 
 [[package]]
@@ -5626,7 +5622,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "walkdir",
@@ -5648,7 +5644,8 @@ dependencies = [
  "openssl",
  "reasondb-core",
  "reasondb-server",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
+ "rustls",
  "rustyline",
  "serde",
  "serde_json",
@@ -5665,7 +5662,9 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "aws-config",
+ "aws-lc-rs",
  "aws-sdk-bedrockruntime",
+ "base64 0.22.1",
  "bincode",
  "byteorder",
  "chrono",
@@ -5676,27 +5675,34 @@ dependencies = [
  "futures",
  "hex",
  "hf-hub",
- "md5",
+ "ipnet",
  "parking_lot",
  "rand 0.9.5",
  "redb 2.6.4",
  "redb 5.0.1",
  "regex",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
  "rig-core",
  "rmp-serde",
  "rust-stemmers",
+ "rustls",
+ "rustls-pki-types",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "stop-words",
+ "subtle",
  "tantivy",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tracing",
+ "url",
  "uuid",
+ "webpki-roots 1.0.12",
+ "zeroize",
 ]
 
 [[package]]
@@ -5749,6 +5755,7 @@ dependencies = [
  "chrono",
  "clap",
  "futures",
+ "ipnet",
  "metrics",
  "metrics-exporter-prometheus",
  "opentelemetry",
@@ -5758,11 +5765,14 @@ dependencies = [
  "reasondb-ingest",
  "reasondb-plugin",
  "redb 5.0.1",
+ "reqwest 0.13.5",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tower 0.5.3",
  "tower-http 0.7.1",
@@ -5773,6 +5783,7 @@ dependencies = [
  "utoipa",
  "utoipa-swagger-ui",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -5785,10 +5796,14 @@ dependencies = [
  "chrono",
  "clap",
  "futures",
+ "hex",
  "http",
- "reqwest 0.12.28",
+ "rand 0.9.5",
+ "reqwest 0.13.5",
+ "rustls",
  "serde",
  "serde_json",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "tower 0.5.3",
@@ -5899,7 +5914,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
- "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -5916,8 +5930,6 @@ dependencies = [
  "native-tls",
  "percent-encoding",
  "pin-project-lite",
- "quinn",
- "rustls",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -5925,7 +5937,6 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-native-tls",
- "tokio-rustls",
  "tokio-util",
  "tower 0.5.3",
  "tower-http 0.6.11",
@@ -5935,7 +5946,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams 0.4.2",
  "web-sys",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -5947,6 +5957,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -6100,7 +6111,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -6285,7 +6296,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -8255,6 +8266,12 @@ checksum = "39ec24b3121d976906ece63c9daad25b85969647682eee313cb5779fdd69e14e"
 
 [[package]]
 name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
+
+[[package]]
+name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
@@ -9358,6 +9375,20 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+dependencies = [
+ "zeroize_derive",
+]
+
+[[package]]
+name = "zeroize_derive"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "zerotrie"

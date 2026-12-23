@@ -53,7 +53,7 @@ pub struct Snapshot {
     ///
     /// Uses [`BTreeMap`] so JSON key order is stable across save/load. A
     /// `HashMap` re-serializes in hash order after deserialize, which breaks
-    /// MD5 checksum verification when more than one document is present.
+    /// SHA-256 checksum verification when more than one document is present.
     pub doc_nodes: BTreeMap<String, Vec<String>>,
 }
 
@@ -138,8 +138,10 @@ impl Snapshot {
         let json_for_checksum = serde_json::to_vec_pretty(self)
             .map_err(|e| ReasonError::Backup(format!("Failed to serialize snapshot: {}", e)))?;
 
-        // Calculate checksum and size from the base content
-        self.metadata.checksum = format!("{:x}", md5::compute(&json_for_checksum));
+        // Calculate SHA-256 checksum and size from the base content
+        use sha2::{Digest, Sha256};
+        self.metadata.checksum =
+            format!("sha256:{}", hex::encode(Sha256::digest(&json_for_checksum)));
         self.metadata.size_bytes = json_for_checksum.len() as u64;
 
         // Re-serialize with checksum and size included for storage
@@ -189,12 +191,27 @@ impl Snapshot {
 
         let verify_json = serde_json::to_vec_pretty(&verify_snapshot)
             .map_err(|e| ReasonError::Backup(format!("Failed to verify snapshot: {}", e)))?;
-        let actual_checksum = format!("{:x}", md5::compute(&verify_json));
+        use sha2::{Digest, Sha256};
+        let actual_hex = hex::encode(Sha256::digest(&verify_json));
+        let actual_checksum = format!("sha256:{}", actual_hex);
 
-        if actual_checksum != expected_checksum {
+        if let Some(expected_hex) = expected_checksum.strip_prefix("sha256:") {
+            if !crate::security::constant_time_eq_str(actual_hex.as_str(), expected_hex) {
+                return Err(ReasonError::Backup(format!(
+                    "Checksum mismatch: expected {}, got {}",
+                    expected_checksum, actual_checksum
+                )));
+            }
+        } else if expected_checksum.len() == 32
+            && expected_checksum.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(ReasonError::Backup(
+                "Legacy MD5 snapshot checksum is no longer supported after the SHA-256 upgrade. Restore with a previous release and recreate the snapshot.".to_string(),
+            ));
+        } else {
             return Err(ReasonError::Backup(format!(
-                "Checksum mismatch: expected {}, got {}",
-                expected_checksum, actual_checksum
+                "Unsupported snapshot checksum format: {}",
+                expected_checksum
             )));
         }
 
@@ -311,7 +328,36 @@ mod tests {
         snapshot.save_to_file(&backup_path).unwrap();
         let loaded = Snapshot::load_from_file(&backup_path).unwrap();
         assert_eq!(loaded.metadata.document_count, 3);
+        assert!(loaded.metadata.checksum.starts_with("sha256:"));
         assert_eq!(loaded.metadata.checksum, snapshot.metadata.checksum);
         assert_eq!(loaded.doc_nodes.len(), 3);
+    }
+
+    #[test]
+    fn test_snapshot_rejects_legacy_md5_checksum() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("legacy.redb");
+        let backup_path = dir.path().join("legacy.snap.gz");
+
+        let store = NodeStore::open(&db_path).unwrap();
+        let mut snapshot = Snapshot::from_store(&store, Some("legacy".to_string())).unwrap();
+        snapshot.save_to_file(&backup_path).unwrap();
+
+        // Rewrite checksum field with a 32-char legacy MD5 hex string.
+        let file = File::open(&backup_path).unwrap();
+        let mut decoder = flate2::read::GzDecoder::new(BufReader::new(file));
+        let mut json = Vec::new();
+        decoder.read_to_end(&mut json).unwrap();
+        let mut snap: Snapshot = serde_json::from_slice(&json).unwrap();
+        snap.metadata.checksum = "d41d8cd98f00b204e9800998ecf8427e".to_string();
+        let out_bytes = serde_json::to_vec_pretty(&snap).unwrap();
+        let out_file = File::create(&backup_path).unwrap();
+        let mut enc =
+            flate2::write::GzEncoder::new(BufWriter::new(out_file), flate2::Compression::default());
+        enc.write_all(&out_bytes).unwrap();
+        enc.finish().unwrap();
+
+        let err = Snapshot::load_from_file(&backup_path).unwrap_err();
+        assert!(err.to_string().contains("Legacy MD5"));
     }
 }

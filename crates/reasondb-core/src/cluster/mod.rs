@@ -37,7 +37,9 @@ mod state;
 
 pub use config::{ClusterConfig, NodeConfig};
 pub use log::{LogEntry, LogEntryType, ReplicationLog};
-pub use network::{NetworkClient, NetworkMessage, NetworkServer};
+pub use network::{
+    verify_cluster_token, NetworkClient, NetworkMessage, NetworkServer, CLUSTER_TOKEN_HEADER,
+};
 pub use node::{ClusterNode, NodeId, NodeRole, NodeStatus};
 pub use raft::{ClusterStatus, RaftId, RaftNode, RaftNodeInfo, RaftTypeConfig};
 pub use state::{ApplyResult, ClusterState, ClusterStateMachine};

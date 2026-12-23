@@ -58,6 +58,7 @@ pub mod ratelimit;
 pub mod reason_config;
 pub mod rerank;
 pub mod rql;
+pub mod security;
 pub mod shard;
 pub mod store;
 pub mod text_index;

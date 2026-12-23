@@ -122,18 +122,49 @@ where
     }
 }
 
-/// Check if a value matches a LIKE pattern.
+/// Check if a value matches a LIKE pattern (bounded length and cached regex).
 fn matches_like(value: &Option<Value>, pattern: &Value) -> bool {
+    const MAX_LIKE_PATTERN_LEN: usize = 256;
+    const MAX_CACHED_REGEXES: usize = 256;
+    const MAX_REGEX_SIZE: usize = 64 * 1024;
+
+    static LIKE_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, regex::Regex>>,
+    > = std::sync::OnceLock::new();
+
     match (value, pattern) {
         (Some(Value::String(v)), Value::String(p)) => {
-            // Simple LIKE implementation: % = any chars
-            let regex_pattern = format!(
-                "^{}$",
-                regex::escape(p).replace(r"\%", ".*").replace(r"\_", ".")
-            );
-            regex::Regex::new(&regex_pattern)
-                .map(|re| re.is_match(v))
-                .unwrap_or(false)
+            if p.len() > MAX_LIKE_PATTERN_LEN {
+                return false;
+            }
+            let cache =
+                LIKE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+            let compiled = {
+                let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+                guard.get(p).cloned()
+            };
+            let re = match compiled {
+                Some(re) => re,
+                None => {
+                    let regex_pattern = format!(
+                        "^{}$",
+                        regex::escape(p).replace(r"\%", ".*").replace(r"\_", ".")
+                    );
+                    let Ok(re) = regex::RegexBuilder::new(&regex_pattern)
+                        .size_limit(MAX_REGEX_SIZE)
+                        .build()
+                    else {
+                        return false;
+                    };
+                    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.len() >= MAX_CACHED_REGEXES {
+                        guard.clear();
+                    }
+                    guard.insert(p.clone(), re.clone());
+                    re
+                }
+            };
+            re.is_match(v)
         }
         _ => false,
     }

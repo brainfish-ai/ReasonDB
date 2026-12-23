@@ -63,8 +63,19 @@ regex = "1.11"
 tantivy = "0.27"
 
 # HTTP client (for LLM APIs)
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 url = "2.5"
+
+# Security / TLS / PQC (already resolved in Cargo.lock)
+aws-lc-rs = "1.20"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12", "logging"] }
+rustls-pki-types = "1"
+webpki-roots = "1"
+subtle = "2.6"
+zeroize = { version = "1", features = ["derive"] }
+base64 = "0.22"
+ipnet = "2"
 
 # LLM Framework (multi-provider support)
 # Latest stable (0.48 is RC). Requires Rust 1.97.1+ and schemars 1.

@@ -172,24 +172,63 @@ impl LlmModelConfig {
         }
     }
 
-    /// Mask the API key for display (first 4 + last 4 chars).
+    /// Mask the API key for display with a constant sentinel so no prefix/suffix leaks.
     pub fn masked(&self) -> Self {
         let mut copy = self.clone();
-        copy.api_key = copy.api_key.map(|k| mask_key(&k));
+        copy.api_key = copy.api_key.as_deref().map(mask_key);
         copy
     }
 
     /// If this config's `api_key` is a masked sentinel (returned by `masked()`),
-    /// replace it with the real key from `stored`. Used by PUT/PATCH handlers so
-    /// that clients can round-trip settings without corrupting the stored key.
-    pub fn unmask_with(&self, stored: &LlmModelConfig) -> Self {
+    /// replace it with the real key from `stored` only when `provider` and normalized
+    /// `base_url` match `stored`. Rejects attempts to reuse a stored key against a
+    /// different provider or endpoint.
+    pub fn unmask_with(&self, stored: &LlmModelConfig) -> Result<Self> {
         let mut copy = self.clone();
         if let Some(ref key) = copy.api_key {
             if is_masked_key(key) {
+                if !copy.provider.eq_ignore_ascii_case(&stored.provider) {
+                    return Err(ReasonError::Config(
+                        "Cannot reuse stored API key when provider changed. Please supply an API key for the new provider.".into(),
+                    ));
+                }
+                if !base_urls_match(copy.base_url.as_deref(), stored.base_url.as_deref()) {
+                    return Err(ReasonError::Config(
+                        "Cannot reuse stored API key when base_url changed. Please supply an API key for the new endpoint.".into(),
+                    ));
+                }
                 copy.api_key = stored.api_key.clone();
             }
         }
-        copy
+        Ok(copy)
+    }
+}
+
+impl Drop for LlmModelConfig {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        if let Some(ref mut key) = self.api_key {
+            key.zeroize();
+        }
+    }
+}
+
+fn base_urls_match(a: Option<&str>, b: Option<&str>) -> bool {
+    match (
+        a.map(str::trim).filter(|s| !s.is_empty()),
+        b.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            match (
+                crate::security::normalize_url_for_compare(x),
+                crate::security::normalize_url_for_compare(y),
+            ) {
+                (Some(nx), Some(ny)) => nx == ny,
+                _ => false,
+            }
+        }
+        _ => false,
     }
 }
 
@@ -308,20 +347,19 @@ impl LlmSettings {
     }
 }
 
-fn mask_key(key: &str) -> String {
-    if key.len() <= 8 {
-        "****".to_string()
-    } else {
-        format!("{}...{}", &key[..4], &key[key.len() - 4..])
-    }
+fn mask_key(_key: &str) -> String {
+    "****".to_string()
 }
 
-/// Returns `true` when `key` looks like a value produced by `mask_key`.
-///
-/// Masked keys are either `"****"` (short keys) or exactly 11 characters in
-/// the form `"xxxx...xxxx"` (4 chars + literal `...` + 4 chars).
+/// Returns `true` when `key` looks like a value produced by `mask_key`
+/// (constant `"****"` or the legacy 11-char `"xxxx...xxxx"` format).
+/// Uses char iteration so multibyte UTF-8 strings never panic.
 pub fn is_masked_key(key: &str) -> bool {
-    key == "****" || (key.len() == 11 && key.is_char_boundary(4) && &key[4..7] == "...")
+    if key == "****" {
+        return true;
+    }
+    let chars: Vec<char> = key.chars().collect();
+    chars.len() == 11 && chars[4] == '.' && chars[5] == '.' && chars[6] == '.'
 }
 
 #[cfg(test)]
@@ -432,8 +470,46 @@ mod tests {
 
     #[test]
     fn test_mask_key() {
-        assert_eq!(mask_key("sk-1234567890abcdef"), "sk-1...cdef");
+        assert_eq!(mask_key("sk-1234567890abcdef"), "****");
         assert_eq!(mask_key("short"), "****");
+        assert_eq!(mask_key("ééééééééé"), "****");
+        assert!(is_masked_key("****"));
+        assert!(is_masked_key("sk-1...cdef"));
+        assert!(!is_masked_key("éé...éé"));
+        assert!(!is_masked_key("sk-real-key-123456789"));
+    }
+
+    #[test]
+    fn test_unmask_blocks_changed_provider_or_base_url() {
+        let stored = LlmModelConfig {
+            provider: "vertex".into(),
+            api_key: Some("secret-token-value".into()),
+            model: Some("gemini-2.5-flash".into()),
+            base_url: Some("https://api.example.com/v1/".into()),
+            region: None,
+            options: LlmOptions::default(),
+        };
+
+        // Same provider + normalized base_url succeeds
+        let mut same = stored.clone();
+        same.api_key = Some("****".into());
+        same.base_url = Some("https://API.EXAMPLE.COM:443/v1".into());
+        assert_eq!(
+            same.unmask_with(&stored).unwrap().api_key.as_deref(),
+            Some("secret-token-value")
+        );
+
+        // Changed base_url is rejected
+        let mut changed_url = stored.clone();
+        changed_url.api_key = Some("****".into());
+        changed_url.base_url = Some("https://attacker.example/v1".into());
+        assert!(changed_url.unmask_with(&stored).is_err());
+
+        // Changed provider is rejected
+        let mut changed_provider = stored.clone();
+        changed_provider.provider = "openai".into();
+        changed_provider.api_key = Some("****".into());
+        assert!(changed_provider.unmask_with(&stored).is_err());
     }
 
     #[test]

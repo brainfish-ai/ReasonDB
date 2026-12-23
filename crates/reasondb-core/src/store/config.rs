@@ -17,7 +17,19 @@ const LLM_SETTINGS_KEY: &str = "llm_settings";
 
 impl NodeStore {
     /// Retrieve the persisted LLM settings, or `None` if never stored.
+    /// Transparently decrypts `enc:v1:` API keys when `REASONDB_ENCRYPTION_KEY` is configured,
+    /// while remaining readable for legacy plaintext records during migration.
     pub fn get_llm_settings(&self) -> Result<Option<LlmSettings>> {
+        let cipher =
+            crate::security::SecretCipher::from_env().map_err(StorageError::Deserialization)?;
+        self.get_llm_settings_with_cipher(&cipher)
+    }
+
+    /// Retrieve persisted LLM settings using an explicit `SecretCipher`.
+    pub fn get_llm_settings_with_cipher(
+        &self,
+        cipher: &crate::security::SecretCipher,
+    ) -> Result<Option<LlmSettings>> {
         let read_txn = self.db.begin_read().map_err(StorageError::from)?;
         let table = read_txn
             .open_table(CONFIG_TABLE)
@@ -30,8 +42,22 @@ impl NodeStore {
         };
         match bytes {
             Some(bytes) => {
-                let settings: LlmSettings = serde_json::from_slice(&bytes)
+                let mut settings: LlmSettings = serde_json::from_slice(&bytes)
                     .map_err(|e| StorageError::Deserialization(format!("LLM settings: {}", e)))?;
+                if let Some(ref key) = settings.ingestion.api_key {
+                    settings.ingestion.api_key = Some(
+                        cipher
+                            .decrypt_or_legacy(key)
+                            .map_err(StorageError::Deserialization)?,
+                    );
+                }
+                if let Some(ref key) = settings.retrieval.api_key {
+                    settings.retrieval.api_key = Some(
+                        cipher
+                            .decrypt_or_legacy(key)
+                            .map_err(StorageError::Deserialization)?,
+                    );
+                }
                 Ok(Some(settings))
             }
             None => Ok(None),
@@ -39,8 +65,44 @@ impl NodeStore {
     }
 
     /// Persist LLM settings to the database.
+    /// Encrypts API keys with AES-256-GCM when `REASONDB_ENCRYPTION_KEY` is configured.
     pub fn set_llm_settings(&self, settings: &LlmSettings) -> Result<()> {
-        let bytes = serde_json::to_vec(settings)
+        let cipher =
+            crate::security::SecretCipher::from_env().map_err(StorageError::Serialization)?;
+        self.set_llm_settings_with_cipher(settings, &cipher)
+    }
+
+    /// Persist LLM settings using an explicit `SecretCipher`.
+    pub fn set_llm_settings_with_cipher(
+        &self,
+        settings: &LlmSettings,
+        cipher: &crate::security::SecretCipher,
+    ) -> Result<()> {
+        let mut to_store = settings.clone();
+        let has_key = to_store.ingestion.api_key.is_some() || to_store.retrieval.api_key.is_some();
+        if has_key && !cipher.is_configured() {
+            tracing::warn!(
+                "{} is not set: persisting LLM API key to redb without envelope encryption. Set {} to a 32-byte base64 or 64-char hex key.",
+                crate::security::ENCRYPTION_KEY_ENV,
+                crate::security::ENCRYPTION_KEY_ENV
+            );
+        }
+        if let Some(ref key) = to_store.ingestion.api_key {
+            to_store.ingestion.api_key = Some(
+                cipher
+                    .encrypt_if_configured(key)
+                    .map_err(StorageError::Serialization)?,
+            );
+        }
+        if let Some(ref key) = to_store.retrieval.api_key {
+            to_store.retrieval.api_key = Some(
+                cipher
+                    .encrypt_if_configured(key)
+                    .map_err(StorageError::Serialization)?,
+            );
+        }
+
+        let bytes = serde_json::to_vec(&to_store)
             .map_err(|e| StorageError::Serialization(format!("LLM settings: {}", e)))?;
 
         let write_txn = self.db.begin_write().map_err(StorageError::from)?;
