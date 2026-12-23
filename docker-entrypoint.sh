@@ -8,7 +8,12 @@ if [ "$(id -u)" = '0' ]; then
     if su-exec reasondb test -w /data 2>/dev/null; then
         exec su-exec reasondb "$BASH_SOURCE" "$@"
     fi
-    echo >&2 "reasondb: /data not writable by reasondb user — continuing as root (cloud volume)"
+    if [ "${REASONDB_ALLOW_ROOT:-false}" = "true" ] || [ "${REASONDB_ALLOW_ROOT:-0}" = "1" ]; then
+        echo >&2 "reasondb: WARNING - /data not writable by reasondb user; continuing as root because REASONDB_ALLOW_ROOT is enabled"
+    else
+        echo >&2 "reasondb: ERROR - /data is not writable by reasondb user. Fix volume permissions or set REASONDB_ALLOW_ROOT=true to opt in explicitly."
+        exit 1
+    fi
 fi
 
 # If the first argument looks like a flag, prepend the server binary.

@@ -154,10 +154,24 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    reasondb_core::security::install_default_crypto_provider();
     let args = Args::parse();
 
     // Initialize logging
     init_logging(args.verbose, args.json_logs);
+
+    if std::env::args().any(|a| {
+        a == "--master-key"
+            || a.starts_with("--master-key=")
+            || a == "--llm-api-key"
+            || a.starts_with("--llm-api-key=")
+    }) {
+        warn!(
+            "Passing secrets via CLI flags (--master-key / --llm-api-key) exposes them in process listings. Prefer environment variables (REASONDB_MASTER_KEY / REASONDB_LLM_API_KEY) instead."
+        );
+    }
+
+    reasondb_core::security::warn_if_no_encryption_key("llm_settings");
 
     info!("Starting ReasonDB server v{}", env!("CARGO_PKG_VERSION"));
 
@@ -427,7 +441,11 @@ async fn main() -> anyhow::Result<()> {
     let addr = format!("{}:{}", args.host, args.port);
     info!("Server listening on http://{}", addr);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }

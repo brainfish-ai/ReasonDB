@@ -101,61 +101,11 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     out
 }
 
-/// Return true if a URL is safe to fetch for ingestion (blocks SSRF primitives).
+/// Return Ok if a URL is safe to fetch for ingestion (blocks SSRF primitives,
+/// including DNS-resolved loopback, private, link-local, metadata, CGNAT, and
+/// IPv4-mapped IPv6 addresses).
 pub fn is_safe_ingest_url(raw: &str) -> Result<(), String> {
-    let url = url::Url::parse(raw).map_err(|e| format!("Invalid URL: {}", e))?;
-
-    match url.scheme() {
-        "http" | "https" => {}
-        other => {
-            return Err(format!(
-                "Unsupported URL scheme '{}'; only http and https are allowed",
-                other
-            ));
-        }
-    }
-
-    let host = url
-        .host_str()
-        .ok_or_else(|| "URL must include a host".to_string())?;
-
-    let host_lower = host.to_ascii_lowercase();
-    if host_lower == "localhost"
-        || host_lower.ends_with(".localhost")
-        || host_lower == "metadata.google.internal"
-    {
-        return Err("URL host is not allowed".to_string());
-    }
-
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if is_blocked_ip(ip) {
-            return Err("URL host is not allowed".to_string());
-        }
-    }
-
-    Ok(())
-}
-
-fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => {
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || v4.octets()[0] == 0
-                // AWS/GCP/Azure metadata
-                || v4.octets() == [169, 254, 169, 254]
-        }
-        std::net::IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_unique_local()
-                || (v6.segments()[0] & 0xffc0) == 0xfe80 // link-local
-                || (v6.segments()[0] & 0xfe00) == 0xfc00 // unique local
-        }
-    }
+    reasondb_core::security::validate_outbound_url(raw, false).map(|_| ())
 }
 
 #[cfg(test)]
@@ -193,10 +143,12 @@ mod tests {
 
     #[test]
     fn url_ssrf_guards() {
-        assert!(is_safe_ingest_url("https://example.com/doc.pdf").is_ok());
+        assert!(is_safe_ingest_url("https://93.184.216.34/doc.pdf").is_ok());
         assert!(is_safe_ingest_url("file:///etc/passwd").is_err());
         assert!(is_safe_ingest_url("http://127.0.0.1/secret").is_err());
         assert!(is_safe_ingest_url("http://169.254.169.254/latest").is_err());
         assert!(is_safe_ingest_url("http://localhost/x").is_err());
+        assert!(is_safe_ingest_url("http://[::ffff:127.0.0.1]/x").is_err());
+        assert!(is_safe_ingest_url("http://100.64.0.1/x").is_err());
     }
 }

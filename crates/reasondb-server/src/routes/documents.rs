@@ -659,11 +659,18 @@ pub async fn get_document_tree<R: ReasoningEngine + Send + Sync + 'static>(
         .map_err(ApiError::from)?
         .ok_or_else(|| ApiError::Internal("Root node not found".to_string()))?;
 
-    // Build tree recursively
+    // Build tree recursively with a depth cap to prevent stack overflow on cyclic/deep trees
+    const MAX_TREE_DEPTH: usize = 64;
     fn build_tree(
         store: &reasondb_core::store::NodeStore,
         node_id: &str,
+        current_depth: usize,
     ) -> Result<TreeNode, ApiError> {
+        if current_depth > MAX_TREE_DEPTH {
+            return Err(ApiError::Internal(
+                "Document tree exceeds maximum recursion depth".to_string(),
+            ));
+        }
         let node = store
             .get_node(node_id)
             .map_err(ApiError::from)?
@@ -673,7 +680,7 @@ pub async fn get_document_tree<R: ReasoningEngine + Send + Sync + 'static>(
         let children: Vec<TreeNode> = node
             .children_ids
             .iter()
-            .map(|child_id| build_tree(store, child_id))
+            .map(|child_id| build_tree(store, child_id, current_depth + 1))
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(TreeNode {
@@ -688,7 +695,7 @@ pub async fn get_document_tree<R: ReasoningEngine + Send + Sync + 'static>(
         })
     }
 
-    let tree = build_tree(&state.store, &root.id)?;
+    let tree = build_tree(&state.store, &root.id, 0)?;
 
     Ok(Json(tree))
 }

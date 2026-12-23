@@ -82,33 +82,119 @@ pub fn add_rate_limit_headers(headers: &mut HeaderMap, result: &RateLimitResult)
     }
 }
 
-/// Extract client identifier from request
-pub fn extract_client_id(headers: &HeaderMap, addr: Option<SocketAddr>) -> ClientId {
-    // Try to get API key from headers
-    let api_key = headers
+/// Parse `REASONDB_TRUSTED_PROXIES` (comma-separated IPs or CIDRs).
+/// Defaults to empty so forwarding headers from untrusted peers are never trusted.
+pub fn parse_trusted_proxies(raw: Option<&str>) -> Vec<ipnet::IpNet> {
+    raw.unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|entry| {
+            if let Ok(net) = entry.parse::<ipnet::IpNet>() {
+                Some(net)
+            } else if let Ok(ip) = entry.parse::<std::net::IpAddr>() {
+                Some(ipnet::IpNet::from(ip))
+            } else {
+                tracing::warn!(
+                    "Skipping invalid REASONDB_TRUSTED_PROXIES entry: '{}'",
+                    entry
+                );
+                None
+            }
+        })
+        .collect()
+}
+
+/// Process-wide cached trusted proxy CIDRs parsed from `REASONDB_TRUSTED_PROXIES`.
+pub fn trusted_proxies_from_env() -> &'static [ipnet::IpNet] {
+    static TRUSTED: std::sync::OnceLock<Vec<ipnet::IpNet>> = std::sync::OnceLock::new();
+    TRUSTED.get_or_init(|| {
+        let raw = std::env::var("REASONDB_TRUSTED_PROXIES").ok();
+        parse_trusted_proxies(raw.as_deref())
+    })
+}
+
+fn is_trusted_proxy(peer_ip: std::net::IpAddr, trusted: &[ipnet::IpNet]) -> bool {
+    trusted.iter().any(|net| net.contains(&peer_ip))
+}
+
+/// Resolve client IP address from the peer socket address, honoring `X-Forwarded-For` /
+/// `X-Real-IP` only when the connecting peer IP matches `trusted_proxies`.
+pub fn resolve_client_ip(
+    headers: &HeaderMap,
+    addr: Option<SocketAddr>,
+    trusted_proxies: &[ipnet::IpNet],
+) -> String {
+    let trust_forwarded = addr.is_some_and(|a| is_trusted_proxy(a.ip(), trusted_proxies));
+
+    if trust_forwarded {
+        if let Some(ip) = headers
+            .get("X-Forwarded-For")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return ip.to_string();
+        }
+        if let Some(ip) = headers
+            .get("X-Real-IP")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return ip.to_string();
+        }
+    }
+
+    addr.map(|a| a.ip().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Extract client identifier from request.
+///
+/// Only a pre-validated API key identifier (`validated_key_id`) gets its own key bucket
+/// (hashed via HMAC-SHA-256). Unauthenticated or invalid keys are always bucketed by
+/// client IP to prevent rate-limit bypass and `redb` bucket pollution.
+pub fn extract_client_id(
+    headers: &HeaderMap,
+    addr: Option<SocketAddr>,
+    trusted_proxies: &[ipnet::IpNet],
+    validated_key_id: Option<&str>,
+    store: &RateLimitStore,
+) -> ClientId {
+    if let Some(key_id) = validated_key_id {
+        return ClientId::from_key(store.hash_key_id(key_id));
+    }
+    ClientId::from_ip(resolve_client_ip(headers, addr, trusted_proxies))
+}
+
+fn extract_raw_api_key(headers: &HeaderMap) -> Option<String> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .or_else(|| headers.get("X-API-Key").and_then(|v| v.to_str().ok()));
-
-    // Get IP address
-    let ip = headers
-        .get("X-Forwarded-For")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|s| s.trim().to_string())
+        .and_then(|v| v.strip_prefix("Bearer ").map(|s| s.trim().to_string()))
         .or_else(|| {
             headers
-                .get("X-Real-IP")
+                .get("X-API-Key")
                 .and_then(|v| v.to_str().ok())
-                .map(|s| s.to_string())
+                .map(|s| s.trim().to_string())
         })
-        .or_else(|| addr.map(|a| a.ip().to_string()))
-        .unwrap_or_else(|| "unknown".to_string());
+        .filter(|s| !s.is_empty())
+}
 
-    match api_key {
-        Some(key) => ClientId::from_key(key),
-        None => ClientId::from_ip(ip),
+fn resolve_validated_key_id<R: reasondb_core::llm::ReasoningEngine>(
+    state: &crate::state::AppState<R>,
+    raw_key: &str,
+) -> Option<String> {
+    if let Some(ref master) = state.config.auth.master_key {
+        if reasondb_core::security::constant_time_eq_str(raw_key, master) {
+            return Some("master".to_string());
+        }
+    }
+    match state.api_key_store.find_by_raw_key(raw_key) {
+        Ok(Some(key)) if key.is_valid() => Some(key.id),
+        _ => None,
     }
 }
 
@@ -118,11 +204,14 @@ fn is_rate_limit_exempt(path: &str) -> bool {
 }
 
 /// Rate limiting middleware
-pub async fn rate_limit_middleware(
-    State(store): State<Arc<RateLimitStore>>,
+pub async fn rate_limit_middleware<
+    R: reasondb_core::llm::ReasoningEngine + Clone + Send + Sync + 'static,
+>(
+    State(state): State<Arc<crate::state::AppState<R>>>,
     request: Request,
     next: Next,
 ) -> Response {
+    let store = &state.rate_limit_store;
     // Skip rate limiting if disabled
     if !store.is_enabled() {
         return next.run(request).await;
@@ -139,7 +228,15 @@ pub async fn rate_limit_middleware(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ci| ci.0);
-    let client_id = extract_client_id(headers, addr);
+    let validated_key_id =
+        extract_raw_api_key(headers).and_then(|raw| resolve_validated_key_id(&state, &raw));
+    let client_id = extract_client_id(
+        headers,
+        addr,
+        trusted_proxies_from_env(),
+        validated_key_id.as_deref(),
+        store,
+    );
 
     // Check rate limit
     let result = store.check(&client_id);
@@ -161,47 +258,60 @@ pub async fn rate_limit_middleware(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+    use reasondb_core::ratelimit::RateLimitConfig;
 
     #[test]
-    fn test_extract_client_id_from_api_key() {
+    fn test_unvalidated_api_key_buckets_by_ip() {
+        let store = RateLimitStore::new(RateLimitConfig::default());
         let mut headers = HeaderMap::new();
         headers.insert(
             header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer rdb_live_test123"),
+            HeaderValue::from_static("Bearer fake_rotating_key_1"),
         );
+        let addr: SocketAddr = "203.0.113.10:12345".parse().unwrap();
 
-        let client_id = extract_client_id(&headers, None);
-        assert!(matches!(client_id, ClientId::ApiKey(k) if k == "rdb_live_test123"));
+        let client_id = extract_client_id(&headers, Some(addr), &[], None, &store);
+        assert!(matches!(client_id, ClientId::IpAddress(ip) if ip == "203.0.113.10"));
     }
 
     #[test]
-    fn test_extract_client_id_from_x_api_key() {
-        let mut headers = HeaderMap::new();
-        headers.insert("X-API-Key", HeaderValue::from_static("rdb_test_abc"));
-
-        let client_id = extract_client_id(&headers, None);
-        assert!(matches!(client_id, ClientId::ApiKey(k) if k == "rdb_test_abc"));
-    }
-
-    #[test]
-    fn test_extract_client_id_from_ip() {
+    fn test_validated_api_key_hashes_bucket_id() {
+        let store = RateLimitStore::new(RateLimitConfig::default());
         let headers = HeaderMap::new();
-        let addr: SocketAddr = "192.168.1.100:12345".parse().unwrap();
+        let addr: SocketAddr = "203.0.113.10:12345".parse().unwrap();
 
-        let client_id = extract_client_id(&headers, Some(addr));
-        assert!(matches!(client_id, ClientId::IpAddress(ip) if ip == "192.168.1.100"));
+        let client_id = extract_client_id(&headers, Some(addr), &[], Some("key_abc123"), &store);
+        assert!(
+            matches!(client_id, ClientId::ApiKey(k) if k.starts_with("hmac:") && !k.contains("key_abc123"))
+        );
     }
 
     #[test]
-    fn test_extract_client_id_from_forwarded_header() {
+    fn test_untrusted_peer_ignores_forwarded_headers() {
         let mut headers = HeaderMap::new();
         headers.insert(
             "X-Forwarded-For",
             HeaderValue::from_static("10.0.0.1, 192.168.1.1"),
         );
+        headers.insert("X-Real-IP", HeaderValue::from_static("10.0.0.2"));
+        let addr: SocketAddr = "198.51.100.5:4321".parse().unwrap();
 
-        let client_id = extract_client_id(&headers, None);
-        assert!(matches!(client_id, ClientId::IpAddress(ip) if ip == "10.0.0.1"));
+        let ip = resolve_client_ip(&headers, Some(addr), &[]);
+        assert_eq!(ip, "198.51.100.5");
+    }
+
+    #[test]
+    fn test_trusted_proxy_honors_forwarded_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "X-Forwarded-For",
+            HeaderValue::from_static("203.0.113.42, 10.0.0.1"),
+        );
+        let addr: SocketAddr = "10.0.0.1:4321".parse().unwrap();
+        let trusted = parse_trusted_proxies(Some("10.0.0.0/8"));
+
+        let ip = resolve_client_ip(&headers, Some(addr), &trusted);
+        assert_eq!(ip, "203.0.113.42");
     }
 
     #[test]

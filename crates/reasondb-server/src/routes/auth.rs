@@ -167,9 +167,9 @@ fn authenticate_admin<R: ReasoningEngine>(
         )
     })?;
 
-    // Check master key
+    // Check master key (constant-time SHA-256 digest comparison)
     if let Some(ref master_key) = state.config.auth.master_key {
-        if raw_key == *master_key {
+        if reasondb_core::security::constant_time_eq_str(&raw_key, master_key) {
             return Ok(AuthenticatedKey::master());
         }
     }
