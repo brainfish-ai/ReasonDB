@@ -58,8 +58,6 @@ export function CreateTableDialog({ open, onOpenChange }: CreateTableDialogProps
         metadata: response.metadata,
         document_count: response.document_count,
         total_nodes: response.total_nodes,
-        created_at: response.created_at,
-        updated_at: response.updated_at,
       })
 
       resetForm()
@@ -93,8 +91,14 @@ export function CreateTableDialog({ open, onOpenChange }: CreateTableDialogProps
               placeholder="contracts"
               value={tableName}
               onChange={(e) => setTableName(e.target.value)}
+              aria-describedby="tableNameHint"
+              autoComplete="off"
+              spellCheck={false}
               autoFocus
             />
+            <p id="tableNameHint" className="text-xs leading-4 text-overlay-0">
+              Lowercase letters, numbers and underscores, starting with a letter.
+            </p>
           </div>
 
           <div className="grid gap-1.5">

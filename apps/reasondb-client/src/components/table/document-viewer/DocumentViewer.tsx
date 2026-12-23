@@ -12,21 +12,14 @@ import { JsonDetailSidebar } from '../JsonDetailSidebar'
 import { AddDocumentDialog } from '../AddDocumentDialog'
 import { EditDocumentDialog } from '../EditDocumentDialog'
 import type { Document } from '@/stores/tableStore'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '@/components/ui/Dialog'
-import { Button } from '@/components/ui/Button'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import type { MenuAction } from '@/components/ui/Menu'
-import { Notice } from '@/components/ui/Notice'
 import { useFilterStore } from '@/stores/filterStore'
 import { useTableStore } from '@/stores/tableStore'
 import { createClientFromConnection } from '@/lib/api'
 import { downloadCsv } from '@/lib/csv'
+import { notifyDocumentsChanged } from '@/lib/data-events'
+
 
 import { useDocuments, useColumnDetection, useDocumentFilter } from './hooks'
 
@@ -45,18 +38,18 @@ import {
 
 import { createColumns } from './columns'
 
+import { NARROW_SCREEN, useMediaQuery } from '@/hooks/useMediaQuery'
 import type { ViewMode, SelectedCellData, DocumentViewerProps } from './types'
 
 const EXPORT_COLUMNS = ['id', 'title', 'total_nodes', 'tags', 'metadata', 'created_at']
 
 export function DocumentViewer({ tableId }: DocumentViewerProps) {
+  const isNarrow = useMediaQuery(NARROW_SCREEN)
   const [viewMode, setViewMode] = useState<ViewMode>('table')
   const [sorting, setSorting] = useState<SortingState>([])
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [selectedCell, setSelectedCell] = useState<SelectedCellData | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Document | null>(null)
-  const [isDeleting, setIsDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [showAddDocument, setShowAddDocument] = useState(false)
   const [editTarget, setEditTarget] = useState<Document | null>(null)
 
@@ -133,26 +126,12 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
     downloadCsv(tableName ?? 'documents', EXPORT_COLUMNS, filteredDocuments.map((doc) => doc.data))
   }
 
-  const closeDeleteDialog = () => {
-    setDeleteTarget(null)
-    setDeleteError(null)
+  const deleteDocument = async (doc: Document) => {
+    if (!activeConnection || !tableId) return
+    await createClientFromConnection(activeConnection).deleteDocument(doc.id)
+    if (selectedDocumentId === doc.id) selectDocument(null)
+    notifyDocumentsChanged(tableId)
   }
-
-  const confirmDelete = useCallback(async () => {
-    if (!deleteTarget || !activeConnection) return
-    setIsDeleting(true)
-    setDeleteError(null)
-    try {
-      const client = createClientFromConnection(activeConnection)
-      await client.deleteDocument(deleteTarget.id)
-      setDeleteTarget(null)
-      fetchDocuments(true)
-    } catch (error) {
-      setDeleteError(error instanceof Error ? error.message : 'Could not delete the document')
-    } finally {
-      setIsDeleting(false)
-    }
-  }, [deleteTarget, activeConnection, fetchDocuments])
 
   const getDocumentActions = (doc: Document): MenuAction[] => [
     { label: 'Copy as JSON', onSelect: () => void handleCopyDocument(doc) },
@@ -167,9 +146,9 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
   const showRecordSidebar = selectedDocument !== null && activeConnection !== undefined
 
   return (
-    <div className="flex h-full bg-base">
+    <div className="relative flex h-full bg-base">
       <Group orientation="horizontal" className="flex-1">
-        <Panel defaultSize={showRecordSidebar ? 55 : 100} minSize={30}>
+        <Panel defaultSize={showRecordSidebar && !isNarrow ? '55%' : '100%'} minSize="30%">
           <div className="flex flex-col h-full min-w-0">
             <Toolbar
               columns={detectedColumns}
@@ -179,7 +158,7 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
               onViewModeChange={setViewMode}
               onRefresh={() => fetchDocuments(true)}
               onExport={handleExport}
-              exportDisabled={filteredDocuments.length === 0}
+              exportCount={filteredDocuments.length}
               onAddDocument={() => setShowAddDocument(true)}
             />
 
@@ -224,10 +203,10 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
           </div>
         </Panel>
 
-        {showRecordSidebar && (
+        {showRecordSidebar && !isNarrow && (
           <>
             <Separator className="relative w-px cursor-col-resize bg-border transition-colors duration-100 before:absolute before:-inset-x-1 before:inset-y-0 before:z-10 before:content-[''] hover:bg-primary" />
-            <Panel defaultSize={45} minSize={25}>
+            <Panel defaultSize="45%" minSize="25%">
               <RecordSidebar
                 document={selectedDocument}
                 connection={activeConnection}
@@ -237,6 +216,16 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
           </>
         )}
       </Group>
+
+      {showRecordSidebar && isNarrow && (
+        <div className="absolute inset-0 z-20 bg-base">
+          <RecordSidebar
+            document={selectedDocument}
+            connection={activeConnection}
+            onClose={handleCloseRecordSidebar}
+          />
+        </div>
+      )}
 
       <JsonDetailSidebar
         isOpen={selectedCell !== null}
@@ -259,26 +248,15 @@ export function DocumentViewer({ tableId }: DocumentViewerProps) {
         document={editTarget}
       />
 
-      <Dialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open) closeDeleteDialog() }}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Delete document?</DialogTitle>
-            <DialogDescription>
-              <span className="font-medium text-text">{String(deleteTarget?.data.title || deleteTarget?.id)}</span> will
-              be removed. It cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          {deleteError && <Notice kind="error" title={deleteError} />}
-          <DialogFooter>
-            <Button variant="outline" onClick={closeDeleteDialog} disabled={isDeleting}>
-              Cancel
-            </Button>
-            <Button variant="destructive" onClick={confirmDelete} loading={isDeleting}>
-              Delete document
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onClose={() => setDeleteTarget(null)}
+        title={`Delete ${String(deleteTarget?.data.title || deleteTarget?.id)}?`}
+        confirmLabel="Delete document"
+        onConfirm={() => deleteDocument(deleteTarget!)}
+      >
+        The document and its sections will be deleted. This cannot be undone.
+      </ConfirmDialog>
     </div>
   )
 }

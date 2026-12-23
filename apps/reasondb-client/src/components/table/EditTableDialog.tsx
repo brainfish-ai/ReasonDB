@@ -14,7 +14,7 @@ import { Notice } from '@/components/ui/Notice'
 import { useTableStore, type Table } from '@/stores/tableStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { createClientFromConnection } from '@/lib/api'
-import { entriesToMetadata, metadataToEntries, type MetadataEntry } from '@/lib/metadata-entries'
+import { metadataPatch, metadataToEntries, type MetadataEntry } from '@/lib/metadata-entries'
 import { MetadataFields } from './MetadataFields'
 
 interface EditTableDialogProps {
@@ -30,7 +30,9 @@ export function EditTableDialog({ open, onOpenChange, table }: EditTableDialogPr
   const [tableName, setTableName] = useState('')
   const [description, setDescription] = useState('')
   const [metadataEntries, setMetadataEntries] = useState<MetadataEntry[]>([])
+  const [originalMetadata, setOriginalMetadata] = useState<Record<string, unknown>>({})
   const [isFetching, setIsFetching] = useState(false)
+  const [isLoaded, setIsLoaded] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -40,19 +42,25 @@ export function EditTableDialog({ open, onOpenChange, table }: EditTableDialogPr
     if (!open || !table || !activeConnection) return
 
     setTableName(table.name)
-    setDescription(table.description ?? '')
-    setMetadataEntries(metadataToEntries(table.metadata))
+    setDescription('')
+    setMetadataEntries([])
+    setOriginalMetadata({})
+    setIsLoaded(false)
     setError(null)
 
-    // Fetch full table details to get current metadata
+    // The table list has neither the description nor the metadata.
     const fetchDetails = async () => {
       setIsFetching(true)
       try {
         const client = createClientFromConnection(activeConnection)
         const detail = await client.getTable(table.id)
+        setDescription(detail.description ?? '')
         setMetadataEntries(metadataToEntries(detail.metadata))
-      } catch {
-        // Non-critical: user can still edit name and description.
+        setOriginalMetadata(detail.metadata)
+        setIsLoaded(true)
+      } catch (err) {
+        // Saving now would erase a description that never loaded.
+        setError(`Could not load this table: ${err instanceof Error ? err.message : 'unknown error'}`)
       } finally {
         setIsFetching(false)
       }
@@ -73,19 +81,16 @@ export function EditTableDialog({ open, onOpenChange, table }: EditTableDialogPr
     try {
       const client = createClientFromConnection(activeConnection)
 
-      const metadata = entriesToMetadata(metadataEntries)
-
       const response = await client.updateTable(table.id, {
         name: tableName.trim(),
-        description: description.trim() || undefined,
-        metadata,
+        description: description.trim(),
+        metadata: metadataPatch(originalMetadata, metadataEntries),
       })
 
       updateTable(table.id, {
         name: response.name,
         description: response.description,
         metadata: response.metadata,
-        updated_at: response.updated_at,
       })
 
       onOpenChange(false)
@@ -124,12 +129,13 @@ export function EditTableDialog({ open, onOpenChange, table }: EditTableDialogPr
               id="editDescription"
               placeholder="What the documents in this table are about"
               value={description}
+              disabled={!isLoaded}
               onChange={(e) => setDescription(e.target.value)}
               rows={3}
             />
           </div>
 
-          <MetadataFields entries={metadataEntries} onChange={setMetadataEntries} isLoading={isFetching} />
+          <MetadataFields entries={metadataEntries} onChange={setMetadataEntries} isLoading={isFetching} original={originalMetadata} />
 
           {error && <Notice kind="error" title={error} />}
 
@@ -137,7 +143,7 @@ export function EditTableDialog({ open, onOpenChange, table }: EditTableDialogPr
             <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={!isValid || isFetching} loading={isSaving}>
+            <Button type="submit" disabled={!isValid || !isLoaded} loading={isSaving}>
               Save changes
             </Button>
           </DialogFooter>

@@ -1,11 +1,8 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useTableStore, type Document } from '@/stores/tableStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { createClientFromConnection, type TableDocumentSummary } from '@/lib/api'
-import { updateTableMetadataFieldsFromSchema } from '@/lib/rql-language'
-
-// Track which tables have had their metadata schema fetched to prevent repeated requests
-const fetchedSchemas = new Set<string>()
+import { onDocumentsChanged } from '@/lib/data-events'
 
 /**
  * Convert API response to document store format
@@ -29,6 +26,11 @@ function apiDocumentToStoreDocument(apiDoc: TableDocumentSummary): Document {
   }
 }
 
+/** Newest first. The server lists documents in no fixed order, so without this every refresh would shuffle them. */
+function compareDocuments(a: TableDocumentSummary, b: TableDocumentSummary): number {
+  return b.created_at.localeCompare(a.created_at) || a.title.localeCompare(b.title)
+}
+
 /**
  * Hook for fetching and managing documents
  */
@@ -49,9 +51,12 @@ export function useDocuments(tableId: string) {
 
   const activeConnection = connections.find(c => c.id === activeConnectionId)
 
+  const latestRequest = useRef(0)
+
   const fetchDocuments = useCallback(async (forceRefresh: boolean = false) => {
     if (!activeConnection || !tableId) return
 
+    const request = ++latestRequest.current
     setLoadingDocuments(true)
     setDocumentsError(null)
     // A refresh keeps the current rows on screen until the new ones arrive.
@@ -60,36 +65,22 @@ export function useDocuments(tableId: string) {
     try {
       const client = createClientFromConnection(activeConnection)
 
-      const response = await client.getTableDocuments(tableId, { forceRefresh })
-      const storeDocs = response.documents.map(apiDocumentToStoreDocument)
+      const response = await client.getTableDocuments(tableId, forceRefresh)
+      if (request !== latestRequest.current) return
+      const storeDocs = [...response.documents].sort(compareDocuments).map(apiDocumentToStoreDocument)
       setDocuments(storeDocs, response.total)
 
       // Sync sidebar document_count without subscribing to `tables` (avoids
       // infinite loop: updateTable → tables ref changes → useCallback rebuilds
       // → useEffect re-fires → fetchDocuments again).
       useTableStore.getState().updateTable(tableId, { document_count: response.total })
-
-      // Fetch metadata schema for autocompletion. Read the table name from store
-      // state directly for the same reason (no subscription dependency).
-      const shouldFetchSchema = forceRefresh || !fetchedSchemas.has(tableId)
-      if (shouldFetchSchema) {
-        const currentTable = useTableStore.getState().tables.find(t => t.id === tableId)
-        if (currentTable) {
-          fetchedSchemas.add(tableId)
-          try {
-            const schemaResponse = await client.getTableMetadataSchema(tableId, forceRefresh)
-            updateTableMetadataFieldsFromSchema(currentTable.name, schemaResponse.fields)
-          } catch {
-            fetchedSchemas.delete(tableId)
-          }
-        }
-      }
     } catch (error) {
+      if (request !== latestRequest.current) return
       console.error('Failed to fetch documents:', error)
       setDocumentsError(error instanceof Error ? error.message : 'Failed to fetch documents')
       setDocuments([], 0)
     } finally {
-      setLoadingDocuments(false)
+      if (request === latestRequest.current) setLoadingDocuments(false)
     }
   }, [activeConnection, tableId, setLoadingDocuments, setDocuments, setDocumentsError])
 
@@ -100,17 +91,8 @@ export function useDocuments(tableId: string) {
     }
   }, [tableId, activeConnection, fetchDocuments])
 
-  // Listen for background ingestion completions
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail
-      if (detail?.tableId === tableId) {
-        fetchDocuments(true)
-      }
-    }
-    window.addEventListener('reasondb:documents-changed', handler)
-    return () => window.removeEventListener('reasondb:documents-changed', handler)
-  }, [tableId, fetchDocuments])
+  // Ingestion and queries change documents from outside this view.
+  useEffect(() => onDocumentsChanged(tableId, () => fetchDocuments(true)), [tableId, fetchDocuments])
 
   return {
     documents,

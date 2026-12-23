@@ -2,17 +2,21 @@ import { CircleNotch, X } from '@phosphor-icons/react'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Input } from '@/components/ui/Input'
-import type { MetadataEntry } from '@/lib/metadata-entries'
+import { removedFields, type MetadataEntry } from '@/lib/metadata-entries'
 
 interface MetadataFieldsProps {
   entries: MetadataEntry[]
   onChange: (entries: MetadataEntry[]) => void
   isLoading?: boolean
+  /** Values on the server, to explain what removing one does. */
+  original: Record<string, unknown>
 }
 
-export function MetadataFields({ entries, onChange, isLoading = false }: MetadataFieldsProps) {
+export function MetadataFields({ entries, onChange, isLoading = false, original }: MetadataFieldsProps) {
   const update = (index: number, patch: Partial<MetadataEntry>) =>
     onChange(entries.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)))
+
+  const removed = removedFields(original, entries)
 
   return (
     <fieldset className="min-w-0">
@@ -56,6 +60,11 @@ export function MetadataFields({ entries, onChange, isLoading = false }: Metadat
         >
           Add field
         </Button>
+        {removed.length > 0 && !isLoading && (
+          <p className="break-words text-xs leading-5 text-overlay-0" role="status">
+            The server keeps removed fields. Saving sets {removed.join(', ')} to null.
+          </p>
+        )}
       </div>
     </fieldset>
   )

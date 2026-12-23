@@ -9,35 +9,25 @@ import {
 import { useTableStore, type Table as TableType } from '@/stores/tableStore'
 import { useTabsStore } from '@/stores/tabsStore'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { Button } from '@/components/ui/Button'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { Input } from '@/components/ui/Input'
 import { Notice } from '@/components/ui/Notice'
 import { ContextMenu, MenuButton, type MenuAction } from '@/components/ui/Menu'
+import { plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { createClientFromConnection, type TableSummary } from '@/lib/api'
-import { setValueFetcher, useSchemaStore } from '@/lib/rql-language'
+import { onTablesChanged } from '@/lib/data-events'
 import { CreateTableDialog } from '@/components/table/CreateTableDialog'
 import { EditTableDialog } from '@/components/table/EditTableDialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '@/components/ui/Dialog'
 
 function apiTableToStoreTable(apiTable: TableSummary): TableType {
   return {
     id: apiTable.id,
     name: apiTable.name,
-    description: apiTable.description,
     metadata: {},
     document_count: apiTable.document_count,
     total_nodes: apiTable.total_nodes,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
   }
 }
 
@@ -105,7 +95,7 @@ export function TableBrowser() {
     deleteTable: deleteTableFromStore,
   } = useTableStore()
 
-  const { tabs, activeTabId } = useTabsStore()
+  const { tabs, activeTabId, closeTableTabs } = useTabsStore()
   const activeTab = tabs.find(t => t.id === activeTabId)
   const activeTableId = activeTab?.type === 'table' ? activeTab.tableId : undefined
 
@@ -113,32 +103,16 @@ export function TableBrowser() {
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [editingTable, setEditingTable] = useState<TableType | null>(null)
   const [deletingTable, setDeletingTable] = useState<TableType | null>(null)
-  const [isDeleting, setIsDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
   const activeConnection = connections.find(c => c.id === activeConnectionId)
 
-  const requestDelete = (table: TableType) => {
-    setDeleteError(null)
-    setDeletingTable(table)
+  const deleteTable = async (table: TableType) => {
+    if (!activeConnection) return
+    await createClientFromConnection(activeConnection).deleteTable(table.id, true)
+    deleteTableFromStore(table.id)
+    closeTableTabs(table.id)
   }
 
-  const confirmDelete = useCallback(async () => {
-    if (!deletingTable || !activeConnection) return
-    setIsDeleting(true)
-    setDeleteError(null)
-    try {
-      const client = createClientFromConnection(activeConnection)
-      await client.deleteTable(deletingTable.id, true)
-      deleteTableFromStore(deletingTable.id)
-      setDeletingTable(null)
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Failed to delete table')
-    } finally {
-      setIsDeleting(false)
-    }
-  }, [deletingTable, activeConnection, deleteTableFromStore])
-
-  const fetchTables = useCallback(async () => {
+  const fetchTables = useCallback(async (forceRefresh: boolean) => {
     if (!activeConnection) return
 
     setLoadingTables(true)
@@ -147,7 +121,7 @@ export function TableBrowser() {
     try {
       const client = createClientFromConnection(activeConnection)
 
-      const response = await client.listTables()
+      const response = await client.listTables(forceRefresh)
       const storeTables = response.tables.map(apiTableToStoreTable)
       setTables(storeTables)
     } catch (error) {
@@ -161,53 +135,13 @@ export function TableBrowser() {
 
   useEffect(() => {
     if (activeConnectionId && activeConnection) {
-      fetchTables()
+      fetchTables(false)
     } else {
       setTables([])
     }
   }, [activeConnectionId, activeConnection, fetchTables, setTables])
 
-  // Refresh table list when ingestion completes
-  useEffect(() => {
-    const handler = () => fetchTables()
-    window.addEventListener('reasondb:tables-changed', handler)
-    return () => window.removeEventListener('reasondb:tables-changed', handler)
-  }, [fetchTables])
-
-  useEffect(() => {
-    if (!activeConnection || tables.length === 0) return
-
-    const { addMetadataFields } = useSchemaStore.getState()
-
-    const fetchMetadataSchemas = async () => {
-      const client = createClientFromConnection(activeConnection)
-
-      for (const table of tables) {
-        try {
-          const schemaResponse = await client.getTableMetadataSchema(table.id)
-          if (schemaResponse.fields.length > 0) {
-            addMetadataFields(table.name, schemaResponse.fields)
-          }
-        } catch {
-          // Silently ignore - endpoint might not exist or table might be empty
-        }
-      }
-    }
-
-    const timer = setTimeout(fetchMetadataSchemas, 300)
-    return () => clearTimeout(timer)
-  }, [activeConnection, tables])
-
-  useEffect(() => {
-    if (!activeConnection) return
-
-    const client = createClientFromConnection(activeConnection)
-
-    setValueFetcher(async (tableId: string, column: string) => {
-      const response = await client.getColumnValues(tableId, column)
-      return response.values.map(v => v.value)
-    })
-  }, [activeConnection])
+  useEffect(() => onTablesChanged(() => fetchTables(true)), [fetchTables])
 
   const filteredTables = tables.filter((t) =>
     t.name.toLowerCase().includes(searchQuery.toLowerCase())
@@ -221,7 +155,7 @@ export function TableBrowser() {
       <div className="flex h-9 shrink-0 items-center gap-1 pl-4 pr-2.5">
         <h2 className="text-[13px] font-semibold text-text">Tables</h2>
         <div className="ml-auto flex items-center">
-          <IconButton label="Refresh tables" size="sm" onClick={fetchTables} disabled={isLoadingTables}>
+          <IconButton label="Refresh tables" size="sm" onClick={() => fetchTables(true)} disabled={isLoadingTables}>
             <ArrowClockwise size={14} className={cn(isLoadingTables && 'animate-spin')} aria-hidden="true" />
           </IconButton>
           <IconButton label="New table" size="sm" onClick={() => setShowCreateDialog(true)}>
@@ -254,7 +188,7 @@ export function TableBrowser() {
             <p className="break-words">{tablesError}</p>
             <button
               type="button"
-              onClick={fetchTables}
+              onClick={() => fetchTables(true)}
               className="mt-1 rounded-sm text-text underline underline-offset-2"
             >
               Try again
@@ -277,7 +211,7 @@ export function TableBrowser() {
                 isSelected={activeTableId === table.id}
                 onSelect={() => selectTable(table.id)}
                 onEdit={() => setEditingTable(table)}
-                onDelete={() => requestDelete(table)}
+                onDelete={() => setDeletingTable(table)}
               />
             ))}
           </ul>
@@ -298,32 +232,17 @@ export function TableBrowser() {
         table={editingTable}
       />
 
-      <Dialog
+      <ConfirmDialog
         open={deletingTable !== null}
-        onOpenChange={(open) => { if (!open) { setDeletingTable(null); setDeleteError(null) } }}
+        onClose={() => setDeletingTable(null)}
+        title={`Delete ${deletingTable?.name}?`}
+        confirmLabel="Delete table"
+        onConfirm={() => deleteTable(deletingTable!)}
       >
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Delete {deletingTable?.name}?</DialogTitle>
-            <DialogDescription>
-              This removes the table and all of its documents. It cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          {deleteError && <Notice kind="error" title={deleteError} />}
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => { setDeletingTable(null); setDeleteError(null) }}
-              disabled={isDeleting}
-            >
-              Cancel
-            </Button>
-            <Button variant="destructive" onClick={confirmDelete} loading={isDeleting}>
-              Delete table
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        {deletingTable && deletingTable.document_count > 0
+          ? `Its ${plural(deletingTable.document_count, 'document')} will be deleted too. This cannot be undone.`
+          : 'This cannot be undone.'}
+      </ConfirmDialog>
     </div>
   )
 }

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { CaretRight, CircleNotch } from '@phosphor-icons/react'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ContextMenu, MenuButton, type MenuAction } from '@/components/ui/Menu'
 import { useConnectionStore, type Connection } from '@/stores/connectionStore'
 import { formatServerUrl } from '@/lib/runtime'
@@ -15,6 +16,7 @@ const UNGROUPED = ''
 
 export function ConnectionList({ connectingId, onEdit, onConnect }: ConnectionListProps) {
   const { connections, deleteConnection } = useConnectionStore()
+  const [deleting, setDeleting] = useState<Connection | null>(null)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
 
   const groups = useMemo(() => {
@@ -82,7 +84,7 @@ export function ConnectionList({ connectingId, onEdit, onConnect }: ConnectionLi
                     disabled={connectingId !== null}
                     onConnect={() => onConnect(connection)}
                     onEdit={() => onEdit(connection)}
-                    onDelete={() => deleteConnection(connection.id)}
+                    onDelete={() => setDeleting(connection)}
                   />
                 ))}
               </ul>
@@ -90,6 +92,15 @@ export function ConnectionList({ connectingId, onEdit, onConnect }: ConnectionLi
           </section>
         )
       })}
+      <ConfirmDialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        title={`Delete ${deleting?.name}?`}
+        confirmLabel="Delete connection"
+        onConfirm={() => deleteConnection(deleting!.id)}
+      >
+        This removes the saved address and API key from this device. The server and its data stay as they are.
+      </ConfirmDialog>
     </div>
   )
 }

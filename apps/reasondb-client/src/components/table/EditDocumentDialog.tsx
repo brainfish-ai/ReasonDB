@@ -13,7 +13,7 @@ import { Notice } from '@/components/ui/Notice'
 import { useTableStore, type Document } from '@/stores/tableStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { createClientFromConnection } from '@/lib/api'
-import { entriesToMetadata, metadataToEntries, type MetadataEntry } from '@/lib/metadata-entries'
+import { metadataPatch, metadataToEntries, type MetadataEntry } from '@/lib/metadata-entries'
 import { MetadataFields } from './MetadataFields'
 
 interface EditDocumentDialogProps {
@@ -33,6 +33,8 @@ export function EditDocumentDialog({ open, onOpenChange, document }: EditDocumen
   const [error, setError] = useState<string | null>(null)
 
   const activeConnection = connections.find((c) => c.id === activeConnectionId)
+
+  const originalMetadata = (document?.data.metadata ?? {}) as Record<string, unknown>
 
   useEffect(() => {
     if (!open || !document) return
@@ -65,7 +67,7 @@ export function EditDocumentDialog({ open, onOpenChange, document }: EditDocumen
         .map((t) => t.trim())
         .filter(Boolean)
 
-      const metadata = entriesToMetadata(metadataEntries)
+      const metadata = metadataPatch(originalMetadata, metadataEntries)
 
       await client.updateDocument(document.id, {
         title: title.trim(),
@@ -121,7 +123,7 @@ export function EditDocumentDialog({ open, onOpenChange, document }: EditDocumen
             />
           </div>
 
-          <MetadataFields entries={metadataEntries} onChange={setMetadataEntries} />
+          <MetadataFields entries={metadataEntries} onChange={setMetadataEntries} original={originalMetadata} />
 
           {error && <Notice kind="error" title={error} />}
 
