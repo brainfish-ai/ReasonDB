@@ -1,15 +1,7 @@
-import {
-  Sidebar as SidebarIcon,
-  Plugs,
-  PlugsConnected,
-  Sun,
-  Moon,
-  Monitor,
-} from '@phosphor-icons/react'
+import { Sidebar as SidebarIcon, Sun, Moon, Monitor } from '@phosphor-icons/react'
 import { useUiStore, type Theme } from '@/stores/uiStore'
-import { cn } from '@/lib/utils'
 import type { Connection } from '@/stores/connectionStore'
-import { formatServerUrl } from '@/lib/runtime'
+import { IconButton } from '@/components/ui/IconButton'
 import logoUrl from '@/assets/logo.svg'
 
 interface TitleBarProps {
@@ -18,79 +10,44 @@ interface TitleBarProps {
 
 const THEME_CYCLE: Theme[] = ['dark', 'light', 'system']
 const THEME_META: Record<Theme, { Icon: typeof Moon; label: string }> = {
-  dark: { Icon: Moon, label: 'Dark' },
-  light: { Icon: Sun, label: 'Light' },
-  system: { Icon: Monitor, label: 'System' },
+  dark: { Icon: Moon, label: 'dark' },
+  light: { Icon: Sun, label: 'light' },
+  system: { Icon: Monitor, label: 'match system' },
 }
 
 export function TitleBar({ connection }: TitleBarProps) {
   const { theme, setTheme, toggleSidebar, sidebarOpen } = useUiStore()
 
-  const cycleTheme = () => {
-    const idx = THEME_CYCLE.indexOf(theme)
-    setTheme(THEME_CYCLE[(idx + 1) % THEME_CYCLE.length])
-  }
-
+  const nextTheme = THEME_CYCLE[(THEME_CYCLE.indexOf(theme) + 1) % THEME_CYCLE.length]
   const { Icon: ThemeIcon, label: themeLabel } = THEME_META[theme]
 
   return (
-    <div
-      className="h-10 bg-mantle border-b border-border flex items-center justify-between select-none"
-      role="banner"
-    >
-      {/* Left section */}
-      <div className="flex items-center gap-2 px-3">
-        <button
-          onClick={toggleSidebar}
-          className="p-1.5 rounded-md hover:bg-surface-0 text-subtext-0 hover:text-text transition-all duration-200 focus-visible:ring-2 focus-visible:ring-primary"
-          aria-label={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+    <header className="flex h-10 shrink-0 select-none items-center border-b border-border bg-mantle px-2">
+      <div className="flex min-w-0 items-center gap-2">
+        <IconButton
+          label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
           aria-expanded={sidebarOpen}
+          onClick={toggleSidebar}
         >
-          <SidebarIcon
-            size={18}
-            weight="bold"
-            aria-hidden="true"
-          />
-        </button>
-
-        <div className="flex items-center gap-2 text-sm">
-          <img src={logoUrl} alt="ReasonDB" className="h-6 w-6 object-contain" aria-hidden="true" />
-          <span className="font-semibold text-text">ReasonDB</span>
-        </div>
-      </div>
-
-      {/* Center - Connection status */}
-      <div className="flex-1 flex items-center justify-center gap-2">
-        {connection ? (
-          <div className="flex items-center gap-2 px-3 py-1 rounded-md bg-surface-0 border border-border/60" role="status">
-            <PlugsConnected size={14} weight="fill" className="text-green" aria-hidden="true" />
-            <span className="text-xs font-medium text-subtext-1">{connection.name}</span>
-            <span className="text-xs font-mono text-overlay-0">
-              {formatServerUrl(connection)}
-            </span>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 px-3 py-1 rounded-md bg-surface-0/50" role="status">
-            <Plugs size={14} weight="bold" className="text-overlay-0" aria-hidden="true" />
-            <span className="text-xs text-overlay-0">Not connected</span>
-          </div>
+          <SidebarIcon size={16} aria-hidden="true" />
+        </IconButton>
+        <img src={logoUrl} alt="" className="h-5 w-5" />
+        <span className="text-[13px] font-semibold text-text">ReasonDB</span>
+        {connection && (
+          <>
+            <span className="text-surface-2" aria-hidden="true">/</span>
+            <span className="truncate text-[13px] text-subtext-0">{connection.name}</span>
+          </>
         )}
       </div>
 
-      {/* Right section: theme toggle */}
-      <div className="flex items-center px-2">
-        <button
-          onClick={cycleTheme}
-          className={cn(
-            'p-2 rounded-md',
-            'text-subtext-0 hover:text-text hover:bg-surface-0 transition-colors',
-            'focus-visible:ring-2 focus-visible:ring-primary'
-          )}
-          aria-label={`Theme: ${themeLabel}. Click to switch.`}
-        >
-          <ThemeIcon size={16} weight="bold" aria-hidden="true" />
-        </button>
-      </div>
-    </div>
+      <IconButton
+        label={`Theme: ${themeLabel}. Switch to ${THEME_META[nextTheme].label}.`}
+        onClick={() => setTheme(nextTheme)}
+        className="ml-auto"
+      >
+        <ThemeIcon size={16} aria-hidden="true" />
+      </IconButton>
+    </header>
   )
 }

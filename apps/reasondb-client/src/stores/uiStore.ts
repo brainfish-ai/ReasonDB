@@ -20,7 +20,6 @@ export interface UiState {
   setResultsHeight: (height: number) => void
   setActiveTab: (tabId: string | null) => void
   setShowConnectionForm: (show: boolean) => void
-  openConnectionForm: () => void
   setShowQueryHistory: (show: boolean) => void
   setShowSavedQueries: (show: boolean) => void
 }
@@ -62,8 +61,6 @@ export const useUiStore = create<UiState>()(
       setActiveTab: (activeTab) => set({ activeTab }),
 
       setShowConnectionForm: (showConnectionForm) => set({ showConnectionForm }),
-      
-      openConnectionForm: () => set({ showConnectionForm: true, sidebarOpen: true }),
 
       setShowQueryHistory: (showQueryHistory) => set({ showQueryHistory, showSavedQueries: false }),
       setShowSavedQueries: (showSavedQueries) => set({ showSavedQueries, showQueryHistory: false }),

@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { TitleBar } from '@/components/layout/TitleBar'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { MainPanel } from '@/components/layout/MainPanel'
 import { StatusBar } from '@/components/layout/StatusBar'
-import { IngestionStatus } from '@/components/ingestion/IngestionStatus'
 import { useUiStore } from '@/stores/uiStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { useMemoryDiagnostics } from '@/hooks/useMemoryDiagnostics'
@@ -14,7 +13,14 @@ import { getApiKey } from '@/lib/keychain'
 function App() {
   useMemoryDiagnostics()
   const { theme, sidebarOpen } = useUiStore()
-  const { activeConnectionId, connections, setActiveConnection, updateConnection } = useConnectionStore()
+  const {
+    activeConnectionId,
+    connections,
+    setActiveConnection,
+    setConnectionError,
+    setPendingAuth,
+    updateConnection,
+  } = useConnectionStore()
 
   const activeConnection = connections.find((c) => c.id === activeConnectionId)
 
@@ -59,27 +65,29 @@ function App() {
     client.testConnection().then(async (result) => {
       if (!result.success) {
         setActiveConnection(null)
+        setConnectionError(result.error ?? 'Connection failed')
         return
       }
 
-      // If the persisted connection has no API key, check whether auth is required.
-      // If so, drop the active connection so the user is brought back to the
-      // connection list where clicking the row will show the API key prompt.
+      // Session-only keys are gone after the tab closes, so ask for the key again.
       if (!activeConnection.apiKey) {
         const { authRequired } = await client.checkAuth()
         if (authRequired) {
           setActiveConnection(null)
+          setPendingAuth(activeConnection.id)
           return
         }
       }
 
       setClient(activeConnectionId, client)
-    }).catch(() => {
+    }).catch((error) => {
       setActiveConnection(null)
+      setConnectionError(error instanceof Error ? error.message : 'Connection failed')
     })
-  }, [keysHydrated, activeConnectionId, activeConnection, setActiveConnection])
+  }, [keysHydrated, activeConnectionId, activeConnection, setActiveConnection, setConnectionError, setPendingAuth])
 
-  useEffect(() => {
+  // Layout effect, so the saved theme is in place before the first paint.
+  useLayoutEffect(() => {
     const root = document.documentElement
     const applyTheme = () => {
       if (theme === 'system') {
@@ -113,18 +121,19 @@ function App() {
         <TitleBar connection={activeConnection} />
 
         <div className="flex-1 flex overflow-hidden">
-          <div 
-            className={`shrink-0 transition-all duration-300 ease-in-out overflow-hidden ${
-              sidebarOpen ? 'w-64 opacity-100' : 'w-0 opacity-0'
+          <div
+            inert={!sidebarOpen}
+            className={`shrink-0 overflow-hidden transition-[width] duration-150 ease-out ${
+              sidebarOpen ? 'w-60' : 'w-0'
             }`}
           >
-            <div className="w-64 h-full">
+            <div className="h-full w-60">
               <Sidebar />
             </div>
           </div>
           <main
             id="main-content"
-            className="flex-1 overflow-hidden transition-all duration-300 ease-in-out"
+            className="min-w-0 flex-1 overflow-hidden"
           >
             <MainPanel />
           </main>
@@ -132,8 +141,6 @@ function App() {
 
         <StatusBar connection={activeConnection} />
       </div>
-
-      <IngestionStatus />
     </MonacoProvider>
   )
 }

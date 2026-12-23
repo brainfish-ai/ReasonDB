@@ -1,20 +1,15 @@
-import { useState, useEffect } from 'react'
-import {
-  SpinnerGap,
-  CheckCircle,
-  WarningCircle,
-  ArrowCounterClockwise,
-  X,
-  CaretUp,
-  CaretDown,
-  Queue,
-} from '@phosphor-icons/react'
+import { useEffect, useState } from 'react'
+import * as Popover from '@radix-ui/react-popover'
+import { ArrowCounterClockwise, CheckCircle, CircleNotch, Clock, WarningCircle, X } from '@phosphor-icons/react'
+import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { useIngestionStore, type IngestionJob } from '@/stores/ingestionStore'
-import { formatDuration } from '@/lib/utils'
-import { cn } from '@/lib/utils'
+import { formatDuration } from '@/lib/format'
 
-function ElapsedTime({ since }: { since: number }) {
-  const [elapsed, setElapsed] = useState(Date.now() - since)
+const isDone = (job: IngestionJob) => job.status === 'success' || job.status === 'error'
+
+function Elapsed({ since }: { since: number }) {
+  const [elapsed, setElapsed] = useState(() => Date.now() - since)
 
   useEffect(() => {
     const interval = setInterval(() => setElapsed(Date.now() - since), 1000)
@@ -24,138 +19,97 @@ function ElapsedTime({ since }: { since: number }) {
   return <span className="tabular-nums">{formatDuration(elapsed)}</span>
 }
 
+function StatusIcon({ status }: { status: IngestionJob['status'] }) {
+  if (status === 'ingesting') return <CircleNotch size={14} className="animate-spin text-ingest" aria-label="Ingesting" />
+  if (status === 'success') return <CheckCircle size={14} className="text-query" aria-label="Done" />
+  if (status === 'error') return <WarningCircle size={14} className="text-red" aria-label="Failed" />
+  return <Clock size={14} className="text-overlay-0" aria-label="Queued" />
+}
+
+function JobDetail({ job }: { job: IngestionJob }) {
+  if (job.status === 'ingesting') return job.progress || <Elapsed since={job.queuedAt} />
+  if (job.status === 'success' && job.response) {
+    return `${job.response.total_nodes} nodes in ${formatDuration(job.response.stats.total_time_ms)}`
+  }
+  if (job.status === 'error') return <span className="text-red">{job.error}</span>
+  return job.status === 'queued' ? 'Queued' : 'Done'
+}
+
 function JobRow({ job }: { job: IngestionJob }) {
   const { retryJob, dismissJob } = useIngestionStore()
 
   return (
-    <div className="flex items-start gap-2.5 px-3 py-2 group">
-      {/* Status icon */}
-      <div className="mt-0.5 shrink-0">
-        {job.status === 'queued' && (
-          <Queue size={14} weight="bold" className="text-overlay-0" />
-        )}
-        {job.status === 'ingesting' && (
-          <SpinnerGap size={14} weight="bold" className="text-mauve animate-spin" />
-        )}
-        {job.status === 'success' && (
-          <CheckCircle size={14} weight="fill" className="text-green" />
-        )}
-        {job.status === 'error' && (
-          <WarningCircle size={14} weight="fill" className="text-red" />
-        )}
-      </div>
-
-      {/* Content */}
-      <div className="flex-1 min-w-0">
-        <p className="text-xs font-medium text-text truncate">{job.title}</p>
-        <p className="text-[11px] text-overlay-0 truncate">
-          {job.tableName}
-          {job.status === 'ingesting' && (
-            <>
-              {' '}&middot; {job.progress || <ElapsedTime since={job.queuedAt} />}
-            </>
-          )}
-          {job.status === 'success' && job.response && (
-            <> &middot; {job.response.total_nodes} nodes in {formatDuration(job.response.stats.total_time_ms)}</>
-          )}
-          {job.status === 'error' && (
-            <> &middot; <span className="text-red">{job.error}</span></>
-          )}
-          {job.status === 'queued' && (
-            <> &middot; Queued</>
-          )}
+    <li className="flex items-start gap-2.5 py-2 pl-3 pr-2">
+      <span className="mt-[3px] shrink-0">
+        <StatusIcon status={job.status} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[13px] leading-5 text-text" title={job.title}>
+          {job.title}
+        </p>
+        <p className="line-clamp-2 break-words text-xs text-overlay-0">
+          {job.tableName}, <JobDetail job={job} />
         </p>
       </div>
-
-      {/* Actions */}
-      <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
-        {job.status === 'error' && (
-          <button
-            onClick={() => retryJob(job.id)}
-            className="p-1 rounded hover:bg-surface-1 text-overlay-0 hover:text-text transition-colors"
-            title="Retry"
-          >
-            <ArrowCounterClockwise size={12} />
-          </button>
-        )}
-        {(job.status === 'success' || job.status === 'error') && (
-          <button
-            onClick={() => dismissJob(job.id)}
-            className="p-1 rounded hover:bg-surface-1 text-overlay-0 hover:text-text transition-colors"
-            title="Dismiss"
-          >
-            <X size={12} />
-          </button>
-        )}
-      </div>
-    </div>
+      {job.status === 'error' && (
+        <IconButton size="sm" label={`Retry ${job.title}`} onClick={() => retryJob(job.id)}>
+          <ArrowCounterClockwise size={12} aria-hidden="true" />
+        </IconButton>
+      )}
+      {isDone(job) && (
+        <IconButton size="sm" label={`Dismiss ${job.title}`} onClick={() => dismissJob(job.id)}>
+          <X size={12} aria-hidden="true" />
+        </IconButton>
+      )}
+    </li>
   )
 }
 
+function summarize(jobs: IngestionJob[]): { status: IngestionJob['status']; label: string } {
+  const active = jobs.filter((job) => !isDone(job)).length
+  const failed = jobs.filter((job) => job.status === 'error').length
+  if (active > 0) return { status: 'ingesting', label: `Ingesting ${active}` }
+  if (failed > 0) return { status: 'error', label: `${failed} failed` }
+  return { status: 'success', label: `${jobs.length} ingested` }
+}
+
+/** Status bar entry for background ingestion. Opens the job list. */
 export function IngestionStatus() {
   const { jobs, clearCompleted } = useIngestionStore()
-  const [expanded, setExpanded] = useState(false)
-
   if (jobs.length === 0) return null
 
-  const activeJobs = jobs.filter(j => j.status === 'ingesting' || j.status === 'queued')
-  const completedJobs = jobs.filter(j => j.status === 'success' || j.status === 'error')
-  const hasActive = activeJobs.length > 0
-
-  const pillLabel = hasActive
-    ? `${activeJobs.length} ingesting...`
-    : `${completedJobs.length} completed`
+  const { status, label } = summarize(jobs)
 
   return (
-    <div className="fixed bottom-8 right-4 z-50 flex flex-col items-end">
-      {/* Expanded panel */}
-      {expanded && (
-        <div className="mb-2 w-80 rounded-lg border border-border bg-mantle shadow-lg overflow-hidden animate-in slide-in-from-bottom-2 fade-in-0 duration-200">
-          {/* Header */}
-          <div className="flex items-center justify-between px-3 py-2 border-b border-border">
-            <span className="text-xs font-medium text-text">Ingestion Queue</span>
-            {completedJobs.length > 0 && (
-              <button
-                onClick={clearCompleted}
-                className="text-[11px] text-overlay-0 hover:text-text transition-colors"
-              >
-                Clear completed
-              </button>
+    <Popover.Root>
+      <Popover.Trigger className="focus-inset -mx-1.5 flex h-[23px] items-center gap-1.5 px-1.5 text-subtext-0 transition-colors duration-100 hover:bg-surface-1 hover:text-text data-[state=open]:bg-surface-1">
+        <StatusIcon status={status} />
+        <span role="status">{label}</span>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          side="top"
+          align="end"
+          sideOffset={6}
+          collisionPadding={8}
+          aria-label="Ingestion queue"
+          className="z-50 w-80 rounded-lg border border-border bg-popover text-text shadow-lg"
+        >
+          <div className="flex h-9 items-center justify-between border-b border-border pl-3 pr-1.5">
+            <h2 className="text-[13px] font-medium">Ingestion queue</h2>
+            {jobs.some(isDone) && (
+              <Button size="sm" variant="ghost" onClick={clearCompleted}>
+                Clear finished
+              </Button>
             )}
           </div>
-
-          {/* Job list */}
-          <div className="max-h-60 overflow-auto divide-y divide-border/50">
-            {jobs.map(job => (
+          <ul className="max-h-64 divide-y divide-border overflow-auto">
+            {jobs.map((job) => (
               <JobRow key={job.id} job={job} />
             ))}
-          </div>
-        </div>
-      )}
-
-      {/* Pill button */}
-      <button
-        onClick={() => setExpanded(!expanded)}
-        className={cn(
-          'flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full border shadow-md transition-colors',
-          'text-xs font-medium',
-          hasActive
-            ? 'bg-mauve/10 border-mauve/30 text-mauve hover:bg-mauve/15'
-            : 'bg-mantle border-border text-subtext-0 hover:text-text'
-        )}
-      >
-        {hasActive && (
-          <SpinnerGap size={14} weight="bold" className="animate-spin" />
-        )}
-        {!hasActive && completedJobs.some(j => j.status === 'error') && (
-          <WarningCircle size={14} weight="fill" className="text-red" />
-        )}
-        {!hasActive && completedJobs.every(j => j.status === 'success') && (
-          <CheckCircle size={14} weight="fill" className="text-green" />
-        )}
-        <span>{pillLabel}</span>
-        {expanded ? <CaretDown size={12} /> : <CaretUp size={12} />}
-      </button>
-    </div>
+          </ul>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }

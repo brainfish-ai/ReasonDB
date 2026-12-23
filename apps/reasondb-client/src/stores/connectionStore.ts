@@ -22,6 +22,8 @@ export interface ConnectionState {
   activeConnectionId: string | null
   isConnecting: boolean
   connectionError: string | null
+  /** Connection waiting for an API key before it can open. */
+  pendingAuthId: string | null
 
   // Actions
   addConnection: (connection: Omit<Connection, 'id' | 'createdAt'>) => Connection
@@ -30,6 +32,7 @@ export interface ConnectionState {
   setActiveConnection: (id: string | null) => void
   setConnecting: (isConnecting: boolean) => void
   setConnectionError: (error: string | null) => void
+  setPendingAuth: (id: string | null) => void
   getConnection: (id: string) => Connection | undefined
   reset: () => void
 }
@@ -39,6 +42,7 @@ const initialState = {
   activeConnectionId: null,
   isConnecting: false,
   connectionError: null,
+  pendingAuthId: null,
 }
 
 export const useConnectionStore = create<ConnectionState>()(
@@ -113,6 +117,8 @@ export const useConnectionStore = create<ConnectionState>()(
       setConnecting: (isConnecting) => set({ isConnecting }),
 
       setConnectionError: (connectionError) => set({ connectionError }),
+
+      setPendingAuth: (pendingAuthId) => set({ pendingAuthId }),
 
       getConnection: (id) => get().connections.find((conn) => conn.id === id),
 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -10,9 +10,7 @@ import {
 import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
 import { Label } from '@/components/ui/Label'
-import { Switch } from '@/components/ui/Switch'
-import { Key, CircleNotch, WarningCircle } from '@phosphor-icons/react'
-import { isTauriRuntime } from '@/lib/runtime'
+import { RememberKeyField } from '@/components/connection/RememberKeyField'
 
 interface ApiKeyPromptDialogProps {
   open: boolean
@@ -28,102 +26,73 @@ export function ApiKeyPromptDialog({
   onSubmit,
   onCancel,
 }: ApiKeyPromptDialogProps) {
-  const isBrowser = !isTauriRuntime()
   const [apiKey, setApiKey] = useState('')
   const [remember, setRemember] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | undefined>()
 
   useEffect(() => {
-    if (open) {
-      setApiKey('')
-      setRemember(false)
-      setError(null)
-      setLoading(false)
-    }
+    if (!open) return
+    setApiKey('')
+    setRemember(false)
+    setError(undefined)
+    setLoading(false)
   }, [open])
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault()
     if (!apiKey.trim()) {
-      setError('API key is required')
+      setError('Enter an API key')
       return
     }
 
     setLoading(true)
-    setError(null)
-
+    setError(undefined)
     try {
-      const ok = await onSubmit(apiKey.trim(), remember)
-      if (!ok) {
-        setError('Invalid API key. Authentication failed.')
-      }
+      const accepted = await onSubmit(apiKey.trim(), remember)
+      if (!accepted) setError('The server rejected this key')
     } catch {
-      setError('Connection error. Check the key and try again.')
+      setError('Could not reach the server. Try again.')
     } finally {
       setLoading(false)
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={(v) => { if (!v) onCancel() }}>
-      <DialogContent className="sm:max-w-md">
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel() }}>
+      <DialogContent className="sm:max-w-[400px]">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Key size={18} weight="duotone" className="text-ingest" />
-            Authentication Required
-          </DialogTitle>
+          <DialogTitle>Enter an API key</DialogTitle>
           <DialogDescription>
-            <strong>{connectionName}</strong> requires an API key. Keys are sent directly from this browser to the server.
+            <span className="font-medium text-text">{connectionName}</span> requires one to connect.
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4 py-2">
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div className="space-y-1.5">
-            <Label htmlFor="api-key-input">API Key</Label>
+            <Label htmlFor="api-key-input">API key</Label>
             <Input
               id="api-key-input"
               type="password"
-              placeholder="Enter your API key"
               value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              className="font-mono"
+              onChange={(e) => {
+                setApiKey(e.target.value)
+                setError(undefined)
+              }}
+              className="font-mono text-[13px]"
               autoComplete="off"
               autoFocus
-              disabled={loading}
+              error={error}
             />
           </div>
 
-          {isBrowser && (
-            <div className="flex items-center justify-between gap-4 rounded-md border border-border bg-surface-0/50 px-3 py-2.5">
-              <div className="space-y-0.5">
-                <Label htmlFor="prompt-remember-key">Remember key in this browser</Label>
-                <p className="text-xs text-overlay-0">
-                  Off by default: clears when this tab closes.
-                </p>
-              </div>
-              <Switch
-                id="prompt-remember-key"
-                checked={remember}
-                onCheckedChange={setRemember}
-                disabled={loading}
-              />
-            </div>
-          )}
+          <RememberKeyField id="prompt-remember-key" checked={remember} onChange={setRemember} disabled={loading} />
 
-          {error && (
-            <div className="flex items-center gap-2 text-sm text-red rounded-md bg-red/10 px-3 py-2">
-              <WarningCircle size={16} weight="fill" className="shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={onCancel} disabled={loading}>
+          <DialogFooter className="pt-1">
+            <Button type="button" variant="outline" onClick={onCancel} disabled={loading}>
               Cancel
             </Button>
-            <Button type="submit" disabled={loading || !apiKey.trim()}>
-              {loading && <CircleNotch size={14} className="mr-1.5 animate-spin" />}
+            <Button type="submit" loading={loading}>
               Connect
             </Button>
           </DialogFooter>
