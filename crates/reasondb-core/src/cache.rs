@@ -218,6 +218,10 @@ pub struct CachedQueryResult {
     pub llm_calls_saved: usize,
     /// Trace ID from the original execution (passed back on cache hits so the UI can show the Trace tab)
     pub trace_id: Option<String>,
+    /// Whether the original execution abstained for lack of evidence
+    pub abstained: bool,
+    /// Why the original execution abstained
+    pub abstain_reason: Option<String>,
 }
 
 /// A cached matched node
@@ -464,6 +468,8 @@ mod tests {
             cached_at: Instant::now(),
             llm_calls_saved: 5,
             trace_id: None,
+            abstained: false,
+            abstain_reason: None,
         };
         cache.insert("What are penalties?", "legal", result);
 
@@ -491,6 +497,8 @@ mod tests {
             cached_at: Instant::now(),
             llm_calls_saved: 1,
             trace_id: None,
+            abstained: false,
+            abstain_reason: None,
         };
 
         // Insert with extra whitespace and caps

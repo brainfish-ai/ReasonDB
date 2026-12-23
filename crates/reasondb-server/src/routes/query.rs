@@ -557,8 +557,8 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
                 aggregates: None,
                 explain: None,
                 trace_id: cached.trace_id.clone(),
-                abstained: false,
-                abstain_reason: None,
+                abstained: cached.abstained,
+                abstain_reason: cached.abstain_reason.clone(),
             })
         } else {
             let result = state
@@ -609,6 +609,8 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
                     cached_at: Instant::now(),
                     llm_calls_saved: result.stats.llm_calls,
                     trace_id: result.trace_id.clone(),
+                    abstained: result.abstained,
+                    abstain_reason: result.abstain_reason.clone(),
                 };
 
                 state
@@ -771,8 +773,8 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
                 aggregates: None,
                 explain: None,
                 trace_id: cached.trace_id.clone(),
-                abstained: false,
-                abstain_reason: None,
+                abstained: cached.abstained,
+                abstain_reason: cached.abstain_reason.clone(),
             };
             let response = apply_projection(result.into(), &query.select);
             let event = Event::default()
@@ -862,6 +864,8 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
                                 cached_at: Instant::now(),
                                 llm_calls_saved: result.stats.llm_calls,
                                 trace_id: result.trace_id.clone(),
+                                abstained: result.abstained,
+                                abstain_reason: result.abstain_reason.clone(),
                             };
                             let q = cache_entry.query.clone();
                             let t = cache_entry.table_id.clone();
