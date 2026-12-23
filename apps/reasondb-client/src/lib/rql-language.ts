@@ -1,53 +1,62 @@
 import type * as Monaco from 'monaco-editor'
-import { 
-  getCompletions, 
-  updateTableMetadataFields, 
-  updateTableMetadataFieldsFromSchema,
-  setValueFetcher,
-  type DatabaseSchema, 
-} from './sql-completion'
-import { useSchemaStore, type MetadataSchemaField } from '@/stores/schemaStore'
-import {
-  RQL_LANGUAGE_ID,
-  rqlLanguageConfig,
-  rqlTokensProvider,
-} from '@reasondb/rql-editor'
+import type { MonacoApi } from './monaco'
+import { RQL_LANGUAGE_ID, rqlLanguageConfig, rqlTokensProvider } from '@reasondb/rql-editor'
+import { createClientFromConnection } from '@/lib/api'
+import { completeRql, type CompletionItem, type CompletionSource } from '@/lib/rql-completion'
+import { useConnectionStore } from '@/stores/connectionStore'
+import { useTableStore } from '@/stores/tableStore'
 
-// Re-export shared language primitives so existing imports inside this app don't break
-export {
-  RQL_LANGUAGE_ID,
-  rqlLanguageConfig,
-  rqlTokensProvider,
+export { RQL_LANGUAGE_ID }
+
+/** Tables come from the sidebar. Fields and values are read when a query needs them and cached by the client. */
+function completionSource(): CompletionSource {
+  const { activeConnectionId, connections } = useConnectionStore.getState()
+  const connection = connections.find((entry) => entry.id === activeConnectionId)
+  const client = connection ? createClientFromConnection(connection) : null
+  return {
+    tables: useTableStore.getState().tables,
+    getFields: async (table) => {
+      const schema = await client?.getTableMetadataSchema(table.id)
+      return (schema?.fields ?? []).map((field) => ({ name: `metadata.${field.path}`, type: field.field_type }))
+    },
+    getValues: async (table, column) => {
+      const response = await client?.getColumnValues(table.id, column)
+      return (response?.values ?? []).map((entry) => entry.value)
+    },
+  }
 }
 
-// Re-export for convenience
-export { 
-  updateTableMetadataFields, 
-  updateTableMetadataFieldsFromSchema,
-  setValueFetcher,
-  type DatabaseSchema, 
-  type MetadataSchemaField,
+export function toMonacoCompletion(
+  monaco: MonacoApi,
+  item: CompletionItem,
+  range: Monaco.IRange,
+  index: number,
+): Monaco.languages.CompletionItem {
+  const { CompletionItemKind: Kind, CompletionItemInsertTextRule: Rule } = monaco.languages
+  const kinds: Record<CompletionItem['kind'], Monaco.languages.CompletionItemKind> = {
+    keyword: Kind.Keyword,
+    table: Kind.Struct,
+    field: Kind.Field,
+    function: Kind.Function,
+    operator: Kind.Operator,
+    value: Kind.Value,
+    snippet: Kind.Snippet,
+  }
+  return {
+    label: item.detail ? { label: item.label, description: item.detail } : item.label,
+    kind: kinds[item.kind],
+    insertText: item.insertText,
+    insertTextRules: item.isSnippet ? Rule.InsertAsSnippet : undefined,
+    filterText: item.label,
+    sortText: index.toString().padStart(4, '0'),
+    range,
+    command: item.continues ? { id: 'editor.action.triggerSuggest', title: 'Suggest' } : undefined,
+  }
 }
 
-// Re-export store for direct access
-export { useSchemaStore }
-
-// Update tables for autocompletion (converts to store format)
-export function updateRqlTables(tables: { id: string; name: string; fields: { name: string; type: string }[] }[]) {
-  useSchemaStore.getState().setTables(
-    tables.map(t => ({
-      id: t.id,
-      name: t.name,
-      columns: t.fields.map(f => ({ name: f.name, type: f.type }))
-    }))
-  )
-}
-
-// Track if language is already registered
 let isRegistered = false
 
-// Register RQL language with Monaco with autocomplete on top of the shared grammar
-export function registerRqlLanguage(monaco: typeof Monaco) {
+export function registerRqlLanguage(monaco: MonacoApi) {
   if (isRegistered) return
   isRegistered = true
 
@@ -55,24 +64,16 @@ export function registerRqlLanguage(monaco: typeof Monaco) {
   monaco.languages.setLanguageConfiguration(RQL_LANGUAGE_ID, rqlLanguageConfig)
   monaco.languages.setMonarchTokensProvider(RQL_LANGUAGE_ID, rqlTokensProvider as Monaco.languages.IMonarchLanguage)
 
-  // Register completion provider using the SQL completion engine
   monaco.languages.registerCompletionItemProvider(RQL_LANGUAGE_ID, {
-    triggerCharacters: [' ', '.', ','],
+    triggerCharacters: [' ', '.', ',', '(', "'", '"'],
     provideCompletionItems: async (model, position) => {
-      const word = model.getWordUntilPosition(position)
-      const range: Monaco.IRange = {
-        startLineNumber: position.lineNumber,
-        endLineNumber: position.lineNumber,
-        startColumn: word.startColumn,
-        endColumn: word.endColumn,
-      }
-      const fullText = model.getValue()
-      const cursorOffset = model.getOffsetAt(position)
-      const suggestions = await getCompletions(monaco, fullText, cursorOffset, range)
-      return { suggestions }
+      const result = await completeRql(model.getValue(), model.getOffsetAt(position), completionSource())
+      const start = model.getPositionAt(result.start)
+      const end = model.getPositionAt(result.end)
+      // Monaco only accepts ranges on the cursor's line.
+      if (start.lineNumber !== end.lineNumber) return { suggestions: [] }
+      const range = monaco.Range.fromPositions(start, end)
+      return { suggestions: result.items.map((item, i) => toMonacoCompletion(monaco, item, range, i)) }
     },
   })
 }
-
-// Re-export for testing (kept for backward compatibility)
-export { detectContext as getCompletionContext } from './sql-completion'

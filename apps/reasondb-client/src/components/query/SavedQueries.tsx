@@ -1,15 +1,18 @@
 import { useState } from 'react'
 import { useQueryStore, type SavedQuery } from '@/stores/queryStore'
 import { useConnectionStore } from '@/stores/connectionStore'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { Input } from '@/components/ui/Input'
 import { ContextMenu, MenuButton, type MenuAction } from '@/components/ui/Menu'
 import { SaveQueryDialog } from './SaveQueryDialog'
+import { RqlText } from './RqlText'
 
 export function SavedQueries({ onSelectQuery }: { onSelectQuery: (query: string) => void }) {
   const { savedQueries, deleteSavedQuery } = useQueryStore()
   const connections = useConnectionStore((state) => state.connections)
   const [search, setSearch] = useState('')
+  const [deleting, setDeleting] = useState<SavedQuery | null>(null)
   const [editing, setEditing] = useState<SavedQuery | undefined>()
 
   if (savedQueries.length === 0) {
@@ -24,7 +27,7 @@ export function SavedQueries({ onSelectQuery }: { onSelectQuery: (query: string)
   const getActions = (item: SavedQuery): MenuAction[] => [
     { label: 'Open in editor', onSelect: () => onSelectQuery(item.query) },
     { label: 'Rename', onSelect: () => setEditing(item) },
-    { label: 'Delete', onSelect: () => deleteSavedQuery(item.id), destructive: true, separated: true },
+    { label: 'Delete', onSelect: () => setDeleting(item), destructive: true, separated: true },
   ]
 
   return (
@@ -57,7 +60,7 @@ export function SavedQueries({ onSelectQuery }: { onSelectQuery: (query: string)
                     <span className="mt-0.5 line-clamp-2 text-xs text-overlay-0">{item.description}</span>
                   )}
                   <span className="mt-1 line-clamp-2 break-words font-mono text-xs leading-[18px] text-subtext-0">
-                    {item.query}
+                    <RqlText query={item.query} />
                   </span>
                   {connection && <span className="mt-1 block text-xs text-overlay-0">{connection.name}</span>}
                 </button>
@@ -77,6 +80,15 @@ export function SavedQueries({ onSelectQuery }: { onSelectQuery: (query: string)
         onOpenChange={(open) => !open && setEditing(undefined)}
         editingQuery={editing}
       />
+      <ConfirmDialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        title={`Delete ${deleting?.name}?`}
+        confirmLabel="Delete query"
+        onConfirm={() => deleteSavedQuery(deleting!.id)}
+      >
+        This cannot be undone.
+      </ConfirmDialog>
     </>
   )
 }

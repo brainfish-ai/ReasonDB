@@ -6,14 +6,11 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { loader } from '@monaco-editor/react'
 import type * as MonacoTypes from 'monaco-editor'
 import { registerRqlLanguage, RQL_LANGUAGE_ID } from '@/lib/rql-language'
+import type { MonacoApi } from '@/lib/monaco'
 import { currentEditorTheme, defineEditorThemes } from '@/lib/monaco-theme'
-import { trackMonacoMount } from '@/hooks/useMemoryDiagnostics'
 import { MonacoContext, type MonacoContextValue } from './MonacoContext'
-
-type Monaco = typeof MonacoTypes
 
 interface ModelEntry {
   model: MonacoTypes.editor.ITextModel
@@ -46,7 +43,7 @@ const EDITOR_OPTIONS: MonacoTypes.editor.IStandaloneEditorConstructionOptions = 
 }
 
 export function MonacoProvider({ children }: { children: ReactNode }) {
-  const [monacoInstance, setMonacoInstance] = useState<Monaco | null>(null)
+  const [monacoInstance, setMonacoInstance] = useState<MonacoApi | null>(null)
   const [editorInstance, setEditorInstance] = useState<MonacoTypes.editor.IStandaloneCodeEditor | null>(null)
   const [isReady, setIsReady] = useState(false)
 
@@ -60,10 +57,6 @@ export function MonacoProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let disposed = false
 
-    loader.config({
-      paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/min/vs' },
-    })
-
     // Create a wrapper div that will house the Monaco editor.
     // It fills whatever container it's placed into.
     const wrapper = document.createElement('div')
@@ -72,7 +65,7 @@ export function MonacoProvider({ children }: { children: ReactNode }) {
     wrapper.style.position = 'relative'
     editorWrapperRef.current = wrapper
 
-    loader.init().then((monaco) => {
+    import('@/lib/monaco').then(({ default: monaco }) => {
       if (disposed) return
 
       defineEditorThemes(monaco)
@@ -83,7 +76,6 @@ export function MonacoProvider({ children }: { children: ReactNode }) {
         theme: currentEditorTheme(),
       })
 
-      trackMonacoMount('singleton')
       // Glyph widths measured before the webfont loads leave the cursor off by a few pixels.
       document.fonts?.ready.then(() => monaco.editor.remeasureFonts())
 
