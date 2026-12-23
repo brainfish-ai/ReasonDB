@@ -61,6 +61,14 @@ export function isLoopbackHost(host: string): boolean {
   return ipv4Match.slice(1).every((octet) => Number(octet) <= 255)
 }
 
+/** Addresses that only resolve on the local network. */
+export function isPrivateHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (normalized.endsWith('.local')) return true
+  if (normalized.includes(':')) return /^(f[cd]|fe[89ab])/.test(normalized)
+  return /^(10|192\.168|169\.254|172\.(1[6-9]|2\d|3[01]))(\.\d{1,3}){2,3}$/.test(normalized)
+}
+
 export function getCurrentPageProtocol(): string | null {
   if (typeof window === 'undefined' || !window.location?.protocol) return null
   return window.location.protocol

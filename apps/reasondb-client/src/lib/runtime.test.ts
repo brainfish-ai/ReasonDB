@@ -3,6 +3,7 @@ import {
   buildServerBaseUrl,
   classifyBrowserFetchError,
   isLoopbackHost,
+  isPrivateHost,
   isMixedContentRisk,
   isTauriRuntime,
   normalizeBasePath,
@@ -18,6 +19,17 @@ describe('runtime helpers', () => {
     expect(isTauriRuntime()).toBe(false)
     ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
     expect(isTauriRuntime()).toBe(true)
+  })
+
+  describe('isPrivateHost', () => {
+    it('identifies local network hosts', () => {
+      for (const host of ['10.0.0.5', '192.168.1.20', '172.16.0.1', '172.31.9.9', 'nas.local', '[fd00::1]', 'fe80::1']) {
+        expect(isPrivateHost(host), host).toBe(true)
+      }
+      for (const host of ['8.8.8.8', '172.32.0.1', '10.example.com', 'fd.example.com', 'db.example.com', '[2606:4700::1]']) {
+        expect(isPrivateHost(host), host).toBe(false)
+      }
+    })
   })
 
   describe('isLoopbackHost', () => {

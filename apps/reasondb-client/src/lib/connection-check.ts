@@ -1,5 +1,5 @@
 import { createClient, type ReasonDBClient } from '@/lib/api'
-import { buildServerBaseUrl, getCurrentPageOrigin } from '@/lib/runtime'
+import { buildServerBaseUrl, getCurrentPageOrigin, isLoopbackHost, isPrivateHost } from '@/lib/runtime'
 
 export interface ConnectionTarget {
   host: string
@@ -48,6 +48,25 @@ export function describeConnectionError(message: string): ConnectionStatus {
   }
 }
 
+/**
+ * Chrome asks before a public page may reach this computer or the local network, and a refusal
+ * looks like a server that is down. Browsers without this permission reject the query.
+ */
+async function isLocalNetworkDenied(targetHost: string, pageHost = window.location.hostname): Promise<boolean> {
+  const isLocal = (host: string) => isLoopbackHost(host) || isPrivateHost(host)
+  if (!isLocal(targetHost) || isLocal(pageHost)) return false
+  const states = await Promise.all(
+    [isLoopbackHost(targetHost) ? 'loopback-network' : 'local-network', 'local-network-access'].map(async (name) => {
+      try {
+        return (await navigator.permissions.query({ name: name as PermissionName })).state
+      } catch {
+        return null
+      }
+    }),
+  )
+  return states.find((state) => state !== null) === 'denied'
+}
+
 /** Reach the server, then confirm that the key (or its absence) is accepted. */
 export async function checkConnection(target: ConnectionTarget): Promise<ConnectionCheck> {
   const apiKey = target.apiKey?.trim() || undefined
@@ -61,6 +80,17 @@ export async function checkConnection(target: ConnectionTarget): Promise<Connect
 
   const health = await client.testConnection()
   if (!health.success) {
+    if (await isLocalNetworkDenied(target.host)) {
+      return {
+        ok: false,
+        needsApiKey: false,
+        status: {
+          kind: 'error',
+          title: `The browser blocked ${buildServerBaseUrl(target)}`,
+          detail: 'Local network access is turned off for this page. Allow it in the site settings, then try again.',
+        },
+      }
+    }
     return {
       ok: false,
       needsApiKey: false,

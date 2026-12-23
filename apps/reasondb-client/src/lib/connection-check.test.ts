@@ -23,6 +23,20 @@ describe('checkConnection', () => {
     expect(check).toMatchObject({ ok: false, needsApiKey: false, status: { corsSnippet: getCorsSnippet() } })
   })
 
+  it('names the browser when it refuses local network access', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    vi.stubGlobal('navigator', { ...navigator, permissions: { query: async () => ({ state: 'denied' }) } })
+    const fromPage = (hostname: string) => vi.stubGlobal('window', { location: { hostname, origin: `https://${hostname}` } })
+
+    fromPage('app.example.com')
+    expect(await checkConnection(target)).toMatchObject({
+      status: { title: 'The browser blocked http://127.0.0.1:4999' },
+    })
+    expect(await checkConnection({ ...target, host: 'db.example.com' })).toHaveProperty('status.corsSnippet')
+    fromPage('localhost')
+    expect(await checkConnection(target)).toHaveProperty('status.corsSnippet')
+  })
+
   it('asks for a key when the server requires one', async () => {
     serveTables(unauthorized)
     expect(await checkConnection(target)).toMatchObject({

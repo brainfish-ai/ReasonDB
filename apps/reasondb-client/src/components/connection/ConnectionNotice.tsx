@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Check, Copy } from '@phosphor-icons/react'
 import { Notice } from '@/components/ui/Notice'
 import { isMixedContentRisk } from '@/lib/runtime'
 import type { ConnectionStatus } from '@/lib/connection-check'
@@ -17,7 +18,6 @@ export function ConnectionNotice({ status }: { status: ConnectionStatus }) {
 }
 
 function CopyableSnippet({ text }: { text: string }) {
-  const [name, value] = text.split(/(?<==)(.*)/s)
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -37,17 +37,24 @@ function CopyableSnippet({ text }: { text: string }) {
   }
 
   return (
-    <div className="mt-2 flex items-start gap-1 rounded bg-base py-1 pl-2.5 pr-1">
-      <code className="min-w-0 flex-1 select-all [overflow-wrap:anywhere] py-0.5 font-mono text-xs leading-5 text-text">
-        {name}
-        <wbr />
-        {value}
+    <div className="mt-2 flex h-8 items-center overflow-hidden rounded border border-border bg-base">
+      <code
+        tabIndex={0}
+        aria-label="Server setting"
+        className="focus-inset scrollbar-none flex h-full min-w-0 flex-1 select-all items-center overflow-x-auto whitespace-nowrap px-2.5 font-mono text-xs text-text"
+      >
+        {text}
       </code>
       <button
         type="button"
         onClick={copy}
-        className="h-6 w-14 shrink-0 rounded text-xs font-medium text-subtext-0 transition-colors duration-100 hover:bg-surface-1 hover:text-text"
+        className="focus-inset flex h-full w-20 shrink-0 items-center justify-center gap-1.5 border-l border-border text-xs font-medium text-subtext-0 transition-colors duration-100 hover:bg-surface-0 hover:text-text"
       >
+        {copied ? (
+          <Check size={12} className="text-query" aria-hidden="true" />
+        ) : (
+          <Copy size={12} aria-hidden="true" />
+        )}
         <span aria-live="polite">{copied ? 'Copied' : 'Copy'}</span>
       </button>
     </div>
