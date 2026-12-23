@@ -18,8 +18,9 @@ clap_complete = "4.4"
 reasondb-core = { path = "../reasondb-core" }
 reasondb-server = { path = "../reasondb-server" }
 
-# HTTP client for API calls (aligned with workspace reqwest 0.12)
+# HTTP client for API calls (aligned with workspace reqwest 0.13)
 reqwest = { workspace = true, features = ["blocking"] }
+rustls.workspace = true
 
 # Async runtime
 tokio.workspace = true

@@ -1,12 +1,14 @@
 use axum::{
-    extract::{Form, Path, Query, State},
-    http::{header, StatusCode},
+    extract::{Form, Path, Query, Request, State},
+    http::{header, HeaderMap, Method, StatusCode},
+    middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Router,
 };
-use axum_extra::extract::cookie::{Cookie, CookieJar};
+use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::Deserialize;
+use std::net::IpAddr;
 
 use crate::api::{CreateKeyRequest, IngestTextRequest, ReasonDbApi};
 use crate::html;
@@ -37,6 +39,107 @@ pub fn router() -> Router<AppState> {
         .route("/query", get(query_get).post(query_post))
         .route("/static/{file}", get(static_file))
         .route("/favicon.ico", get(favicon))
+        .layer(middleware::from_fn(csrf_protect_middleware))
+}
+
+/// Reject cross-site state-changing requests (Origin / Sec-Fetch-Site checks).
+async fn csrf_protect_middleware(request: Request, next: Next) -> Response {
+    let method = request.method();
+    if matches!(
+        method,
+        &Method::POST | &Method::PUT | &Method::PATCH | &Method::DELETE
+    ) {
+        let headers = request.headers();
+        if let Some(sec_fetch) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+            if sec_fetch.eq_ignore_ascii_case("cross-site") {
+                return (StatusCode::FORBIDDEN, "Cross-site request blocked").into_response();
+            }
+        }
+        if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            let host = headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let origin_host = url::Url::parse(origin)
+                .ok()
+                .and_then(|u| {
+                    let h = u.host_str()?.to_string();
+                    Some(match u.port() {
+                        Some(p) => format!("{}:{}", h, p),
+                        None => h,
+                    })
+                })
+                .unwrap_or_default();
+            if origin_host.is_empty() || !origin_host.eq_ignore_ascii_case(host) {
+                return (StatusCode::FORBIDDEN, "CSRF origin check failed").into_response();
+            }
+        }
+    }
+    next.run(request).await
+}
+
+fn is_https_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .next()
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+        })
+}
+
+fn validate_webui_api_url(raw: &str, default_api_url: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid API URL: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(format!(
+                "Unsupported URL scheme '{other}'; only http and https are allowed"
+            ))
+        }
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "API URL must include a hostname".to_string())?;
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    let host_lower = host_unbracketed.to_ascii_lowercase();
+
+    // Always block cloud metadata endpoints.
+    if host_lower == "metadata.google.internal" || host_lower == "metadata.azure.com" {
+        return Err("API URL host is not allowed".to_string());
+    }
+
+    let allow_any = std::env::var("REASONDB_UI_ALLOW_ANY_URL")
+        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .unwrap_or(false);
+    let matches_default = trimmed.eq_ignore_ascii_case(default_api_url.trim_end_matches('/'));
+    if !allow_any && !matches_default {
+        if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+            let blocked_meta_or_link = match ip {
+                IpAddr::V4(v4) => {
+                    let o = v4.octets();
+                    v4.is_link_local()
+                        || o == [169, 254, 169, 254]
+                        || v4.is_unspecified()
+                        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                }
+                IpAddr::V6(v6) => {
+                    if let Some(m) = v6.to_ipv4_mapped() {
+                        m.is_link_local() || m.octets() == [169, 254, 169, 254]
+                    } else {
+                        (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.is_unspecified()
+                    }
+                }
+            };
+            if blocked_meta_or_link {
+                return Err("API URL targets a disallowed link-local/metadata IP".to_string());
+            }
+        }
+    }
+
+    Ok(trimmed.to_string())
 }
 
 async fn favicon() -> Response {
@@ -49,9 +152,13 @@ async fn favicon() -> Response {
 }
 
 fn conn_from(jar: &CookieJar, state: &AppState) -> ConnectionConfig {
+    let cookie_url = jar
+        .get("rdb_api_url")
+        .map(|c| c.value().to_string())
+        .and_then(|u| validate_webui_api_url(&u, &state.default_api_url).ok());
     ConnectionConfig::from_state_and_cookies(
         state,
-        jar.get("rdb_api_url").map(|c| c.value().to_string()),
+        cookie_url,
         jar.get("rdb_api_key").map(|c| c.value().to_string()),
     )
 }
@@ -597,40 +704,63 @@ struct ConnectForm {
     api_url: String,
     #[serde(default)]
     api_key: String,
+    #[serde(default)]
+    clear_api_key: Option<String>,
 }
 
 async fn connect_post(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
     jar: CookieJar,
     Form(form): Form<ConnectForm>,
 ) -> Response {
-    let api_url = form.api_url.trim().trim_end_matches('/').to_string();
-    let api_key = form.api_key.trim().to_string();
+    let existing_conn = conn_from(&jar, &state);
+    let api_url = match validate_webui_api_url(&form.api_url, &state.default_api_url) {
+        Ok(u) => u,
+        Err(msg) => {
+            let body = html::connect_page(&existing_conn, None, None);
+            let with_err = body.replacen(
+                "<p class=\"page-sub\">",
+                &format!("{}<p class=\"page-sub\">", html::flash_error(&msg)),
+                1,
+            );
+            return (StatusCode::BAD_REQUEST, Html(with_err)).into_response();
+        }
+    };
+
+    let secure = is_https_request(&headers);
     let mut jar = jar;
     jar = jar.add(
         Cookie::build(("rdb_api_url", api_url.clone()))
             .path("/")
-            .http_only(false)
+            .http_only(true)
+            .same_site(SameSite::Strict)
+            .secure(secure)
             .build(),
     );
-    if api_key.is_empty() {
+
+    let clear_requested = form.clear_api_key.as_deref().is_some_and(|v| !v.is_empty());
+    let submitted_key = form.api_key.trim().to_string();
+    let effective_key = if clear_requested {
         jar = jar.remove(Cookie::from("rdb_api_key"));
-    } else {
+        None
+    } else if !submitted_key.is_empty() {
         jar = jar.add(
-            Cookie::build(("rdb_api_key", api_key.clone()))
+            Cookie::build(("rdb_api_key", submitted_key.clone()))
                 .path("/")
                 .http_only(true)
+                .same_site(SameSite::Strict)
+                .secure(secure)
                 .build(),
         );
-    }
+        Some(submitted_key)
+    } else {
+        existing_conn.api_key
+    };
 
     let conn = ConnectionConfig {
         api_url,
-        api_key: if api_key.is_empty() {
-            None
-        } else {
-            Some(api_key)
-        },
+        api_key: effective_key,
     };
     let api = ReasonDbApi::new(conn.clone());
     match api.health().await {
