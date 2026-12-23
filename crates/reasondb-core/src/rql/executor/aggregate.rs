@@ -50,10 +50,11 @@ fn compute_grouped_aggregates(
         let key: Vec<(String, serde_json::Value)> = group_by
             .fields
             .iter()
-            .filter_map(|f| {
-                let field_name = f.first_field()?;
-                let value = get_field_value(store, &m.document, f)?;
-                Some((field_name.to_string(), value_to_json(&value)))
+            .map(|f| {
+                // A missing field groups as null. Dropping it would merge unrelated groups.
+                let value = get_field_value(store, &m.document, f)
+                    .map_or(serde_json::Value::Null, |value| value_to_json(&value));
+                (f.to_string(), value)
             })
             .collect();
         groups.entry(key).or_default().push(m);

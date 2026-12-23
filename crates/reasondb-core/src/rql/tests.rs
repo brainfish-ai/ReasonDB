@@ -993,6 +993,39 @@ fn test_execute_group_by() {
     }
 }
 
+#[test]
+fn test_group_by_keeps_groups_with_missing_fields_apart() {
+    let (store, _dir) = create_test_store();
+    let table = Table::with_id("notes".to_string(), "notes".to_string());
+    store.insert_table(&table).unwrap();
+    for field in ["owner", "reviewer"] {
+        let mut doc = Document::new(field.to_string(), "notes");
+        doc.set_metadata(field, serde_json::json!("Ada"));
+        store.insert_document(&doc).unwrap();
+    }
+
+    let query =
+        Query::parse("SELECT COUNT(*) FROM notes GROUP BY metadata.owner, metadata.reviewer")
+            .unwrap();
+    let mut keys: Vec<_> = store
+        .execute_rql(&query)
+        .unwrap()
+        .aggregates
+        .unwrap()
+        .into_iter()
+        .map(|agg| serde_json::to_string(&agg.group_key.unwrap()).unwrap())
+        .collect();
+    keys.sort();
+
+    assert_eq!(
+        keys,
+        [
+            r#"[["metadata.owner","Ada"],["metadata.reviewer",null]]"#,
+            r#"[["metadata.owner",null],["metadata.reviewer","Ada"]]"#,
+        ]
+    );
+}
+
 #[tokio::test]
 async fn test_explain_reason_builds_plan_without_calling_llm() {
     use crate::llm::MockReasoner;
