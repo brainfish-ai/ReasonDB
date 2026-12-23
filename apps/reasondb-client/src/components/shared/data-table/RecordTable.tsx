@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   useReactTable,
   getCoreRowModel,
@@ -8,345 +8,204 @@ import {
   type ColumnDef,
   type SortingState,
 } from '@tanstack/react-table'
-import { cn } from '@/lib/utils'
-import { DateCell, EmptyCell, IdCell, MetadataCell, NumberCell, TagsCell, TitleCell } from './cells'
-import { FIELD_META } from './columns'
-import { DataTable } from './DataTable'
-import { TableToolbar } from './TableToolbar'
-import { TablePagination } from './TablePagination'
 import { JsonDetailSidebar } from '@/components/table/JsonDetailSidebar'
-import { ReasonDetailSidebar } from './ReasonDetailSidebar'
+import { createClientFromConnection, type MatchedNodeResponse } from '@/lib/api'
 import { useConnectionStore } from '@/stores/connectionStore'
-import { createClientFromConnection } from '@/lib/api'
-import type { MatchedNodeResponse } from '@/lib/api'
+import { DateCell, EmptyCell, HighlightsCell, IdCell, MetadataCell, NumberCell, TagsCell, TitleCell } from './cells'
+import { describeColumn } from './columns'
+import { DataTable } from './DataTable'
+import { ReasonDetailSidebar } from './ReasonDetailSidebar'
+import { TablePagination } from './TablePagination'
+import { TableToolbar } from './TableToolbar'
 
-// ==================== Types ====================
+type Row = Record<string, unknown>
 
 export interface RecordTableProps {
-  /** Records to display */
-  records: Record<string, unknown>[]
-  /** Column names to display (auto-detected if not provided) */
-  columns?: string[]
-  /** Total record count (for server-side pagination) */
-  totalCount?: number
-  /** Execution time in ms (shown in toolbar) */
+  records: Row[]
+  /** Shown in this order. Names can contain dots, as in `metadata.region`. */
+  columns: string[]
+  /** Rows that matched on the server, which LIMIT can make more than `records`. */
+  totalCount: number
   executionTime?: number
-  /** Page size */
+  /** Rows are groups or totals, so no row opens a document. */
+  isAggregate?: boolean
   pageSize?: number
-  /** Custom class */
-  className?: string
 }
 
-interface SidebarState {
-  isOpen: boolean
-  title: string
-  path: string
-  data: unknown
-  isLoading: boolean
+type Detail =
+  | { kind: 'json'; title: string; path: string; data?: unknown; isLoading?: boolean }
+  | { kind: 'reason'; title: string; row: Row; nodes: MatchedNodeResponse[] }
+
+function matchedNodesOf(row: Row): MatchedNodeResponse[] {
+  const nodes = row.matched_nodes
+  return Array.isArray(nodes) && nodes.every((node) => typeof node?.content === 'string') ? nodes : []
 }
 
-// Preferred column order for regular queries
-const COLUMN_ORDER = ['id', 'title', 'total_nodes', 'tags', 'metadata', 'created_at']
-
-// Preferred column order when REASON fields are present (matched_nodes first)
-const REASON_COLUMN_ORDER = ['title', 'matched_nodes', 'confidence', 'id', 'total_nodes', 'tags', 'metadata', 'created_at']
-
-// Columns always excluded
-const BASE_EXCLUDED = ['table_id', 'score', 'highlights']
-
-// Additional columns excluded only when NOT a REASON result
-const NON_REASON_EXCLUDED = ['matched_nodes', 'confidence']
-
-// ==================== Cell Renderers ====================
-
-interface CellRendererProps {
-  columnName: string
-  value: unknown
-  onMetadataClick: () => void
+function isRecord(value: unknown): value is Row {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function CellRenderer({ columnName, value, onMetadataClick }: CellRendererProps) {
+/** An alias can put any type under any name, so each special cell checks its value first. */
+function Cell({ name, value, onOpen }: { name: string; value: unknown; onOpen: () => void }) {
   if (value === undefined) return <EmptyCell />
   if (value === null) return <span className="font-mono text-xs text-overlay-0">null</span>
-
-  switch (columnName) {
-    case 'id':
-      return <IdCell value={value} />
-    case 'title':
-      return <TitleCell value={value} />
-    case 'tags':
-      return <TagsCell value={value} />
-    case 'metadata':
-      return <MetadataCell value={value} onOpen={onMetadataClick} />
-    case 'matched_nodes': {
-      const count = (value as MatchedNodeResponse[]).length
-      return count > 0 ? <NumberCell value={count} /> : <EmptyCell />
-    }
-    case 'confidence':
-      return <span className="tabular-nums text-text">{Math.round((value as number) * 100)}%</span>
+  if (typeof value === 'number') {
+    if (name === 'confidence') return <span className="tabular-nums text-text">{Math.round(value * 100)}%</span>
+    if (name === 'score') return <span className="tabular-nums text-text">{value.toFixed(2)}</span>
+    return <NumberCell value={value} />
   }
-
-  if (columnName.endsWith('_at')) return <DateCell value={value} />
-  if (typeof value === 'number') return <NumberCell value={value} />
   if (typeof value === 'boolean') return <span className="font-mono text-xs">{String(value)}</span>
-  if (typeof value === 'object') {
-    const label = Array.isArray(value) ? `[${value.length}]` : `{${Object.keys(value).length}}`
-    return <span className="font-mono text-xs text-overlay-0">{label}</span>
+  if (Array.isArray(value)) {
+    if (name === 'matched_nodes') return value.length > 0 ? <NumberCell value={value.length} /> : <EmptyCell />
+    if (name === 'highlights') return <HighlightsCell value={value} />
+    if (value.every((item) => typeof item !== 'object')) return <TagsCell value={value} />
+    return <span className="font-mono text-xs text-overlay-0">[{value.length}]</span>
   }
+  if (isRecord(value)) return <MetadataCell value={value} label={name} onOpen={onOpen} />
+  if (name === 'id') return <IdCell value={value} />
+  if (name === 'title') return <TitleCell value={value} />
+  if (name.endsWith('_at')) return <DateCell value={value} />
   const text = String(value)
   return <span title={text}>{text}</span>
 }
-
-// ==================== Main Component ====================
 
 export function RecordTable({
   records,
   columns: columnNames,
   totalCount,
   executionTime,
+  isAggregate = false,
   pageSize = 50,
-  className,
 }: RecordTableProps) {
   const [sorting, setSorting] = useState<SortingState>([])
-  const [globalFilter, setGlobalFilter] = useState('')
-  const [selectedRowId, setSelectedRowId] = useState<string | null>(null)
-  const [sidebar, setSidebar] = useState<SidebarState>({
-    isOpen: false,
-    title: '',
-    path: '',
-    data: null,
-    isLoading: false,
-  })
-  const [reasonSidebar, setReasonSidebar] = useState<{
-    isOpen: boolean
-    documentTitle: string
-    documentId: string
-    confidence?: number
-    matchedNodes: MatchedNodeResponse[]
-  }>({
-    isOpen: false,
-    documentTitle: '',
-    documentId: '',
-    matchedNodes: [],
-  })
-  
-  const { activeConnectionId, connections } = useConnectionStore()
-  const activeConnection = connections.find((c) => c.id === activeConnectionId)
+  const [filter, setFilter] = useState('')
+  const [selectedRow, setSelectedRow] = useState<Row | null>(null)
+  const [detail, setDetail] = useState<Detail | null>(null)
+  const connection = useConnectionStore((state) =>
+    state.connections.find((candidate) => candidate.id === state.activeConnectionId),
+  )
 
-  // Close sidebars
-  const closeSidebar = useCallback(() => {
-    setSidebar(prev => ({ ...prev, isOpen: false }))
-    setSelectedRowId(null)
-  }, [])
+  const closeDetail = () => {
+    setDetail(null)
+    setSelectedRow(null)
+  }
 
-  const closeReasonSidebar = useCallback(() => {
-    setReasonSidebar(prev => ({ ...prev, isOpen: false }))
-    setSelectedRowId(null)
-  }, [])
-
-  // Handle metadata click - show metadata in sidebar
-  const handleMetadataClick = useCallback((row: Record<string, unknown>) => {
+  const openRow = async (row: Row) => {
     const title = String(row.title || row.id || 'Record')
-    const metadata = row.metadata as Record<string, unknown>
-    
-    setReasonSidebar(prev => ({ ...prev, isOpen: false }))
-    setSidebar({
-      isOpen: true,
-      title,
-      path: 'metadata',
-      data: metadata,
-      isLoading: false,
-    })
-  }, [])
-
-  // Handle content click - opens reason sidebar for REASON results, document tree otherwise
-  const handleContentClick = useCallback(async (row: Record<string, unknown>) => {
-    const docId = String(row.id || '')
-    const title = String(row.title || row.id || 'Record')
-    const matchedNodes = row.matched_nodes as MatchedNodeResponse[] | undefined
-
-    if (!docId) return
-    setSelectedRowId(docId)
-
-    if (matchedNodes && matchedNodes.length > 0) {
-      setSidebar(prev => ({ ...prev, isOpen: false }))
-      setReasonSidebar({
-        isOpen: true,
-        documentTitle: title,
-        documentId: docId,
-        confidence: row.confidence as number | undefined,
-        matchedNodes,
-      })
+    const nodes = matchedNodesOf(row)
+    if (nodes.length > 0) {
+      setSelectedRow(row)
+      setDetail({ kind: 'reason', title, row, nodes })
       return
     }
-
-    if (!activeConnection) return
-
-    setReasonSidebar(prev => ({ ...prev, isOpen: false }))
-    setSidebar({
-      isOpen: true,
-      title,
-      path: 'document tree',
-      data: null,
-      isLoading: true,
-    })
-
+    if (typeof row.id !== 'string' || !connection) return
+    setSelectedRow(row)
+    const pending: Detail = { kind: 'json', title, path: 'document tree', isLoading: true }
+    setDetail(pending)
+    let data: unknown
     try {
-      const client = createClientFromConnection(activeConnection)
-
-      const tree = await client.getDocumentTree(docId)
-      
-      setSidebar({
-        isOpen: true,
-        title,
-        path: 'document tree',
-        data: tree,
-        isLoading: false,
-      })
+      data = await createClientFromConnection(connection).getDocumentTree(row.id)
     } catch (error) {
-      console.error('Failed to load document tree:', error)
-      setSidebar({
-        isOpen: true,
-        title,
-        path: 'document tree',
-        data: { error: error instanceof Error ? error.message : 'Failed to load document tree' },
-        isLoading: false,
-      })
+      data = { error: error instanceof Error ? error.message : 'Could not load the document tree' }
     }
-  }, [activeConnection])
+    // Another row may have been opened while this one was loading.
+    setDetail((current) => (current === pending ? { ...pending, data, isLoading: false } : current))
+  }
 
-  // Row click handler
-  const handleRowClick = useCallback((row: Record<string, unknown>) => {
-    handleContentClick(row)
-  }, [handleContentClick])
+  const openValue = useCallback((row: Row, name: string) => {
+    setSelectedRow(row)
+    setDetail({ kind: 'json', title: String(row.title || row.id || name), path: name, data: row[name] })
+  }, [])
 
-  // Detect whether results contain REASON fields
-  const isReasonResult = useMemo(() => {
-    if (records.length === 0) return false
-    return records.some(r => {
-      const nodes = r.matched_nodes as unknown[] | undefined
-      return (nodes != null && nodes.length > 0) || r.confidence != null
-    })
-  }, [records])
-
-  // Order and filter columns
-  const orderedColumns = useMemo(() => {
-    let availableColumns: string[]
-    if (columnNames) {
-      availableColumns = columnNames
-    } else if (records.length > 0) {
-      availableColumns = Object.keys(records[0])
-    } else {
-      return []
-    }
-
-    const excluded = isReasonResult
-      ? BASE_EXCLUDED
-      : [...BASE_EXCLUDED, ...NON_REASON_EXCLUDED]
-
-    const filtered = availableColumns.filter(col => !excluded.includes(col))
-
-    const preferredOrder = isReasonResult ? REASON_COLUMN_ORDER : COLUMN_ORDER
-    const ordered: string[] = []
-    const remaining: string[] = []
-
-    for (const col of preferredOrder) {
-      if (filtered.includes(col)) {
-        ordered.push(col)
-      }
-    }
-
-    for (const col of filtered) {
-      if (!preferredOrder.includes(col)) {
-        remaining.push(col)
-      }
-    }
-
-    return [...ordered, ...remaining]
-  }, [columnNames, records, isReasonResult])
-
-  // Generate column definitions
-  const columns = useMemo<ColumnDef<Record<string, unknown>>[]>(() => {
-    return orderedColumns.map((col) => ({
-      accessorKey: col,
-      header: col,
-      meta: FIELD_META[col],
-      sortDescFirst: false,
-      enableSorting: col !== 'tags' && col !== 'metadata',
-      cell: ({ row, getValue }) => (
-        <CellRenderer
-          columnName={col}
-          value={getValue()}
-          onMetadataClick={() => handleMetadataClick(row.original)}
-        />
-      ),
-    }))
-  }, [orderedColumns, handleMetadataClick])
+  const columns = useMemo<ColumnDef<Row>[]>(
+    () =>
+      columnNames.map((name) => ({
+        id: name,
+        accessorFn: (row) => row[name],
+        header: name,
+        meta: describeColumn(
+          name,
+          records.map((row) => row[name]),
+          isAggregate,
+        ),
+        sortDescFirst: false,
+        sortUndefined: 'last',
+        enableSorting: !records.some((row) => typeof row[name] === 'object' && row[name] !== null),
+        cell: ({ row, getValue }) => (
+          <Cell name={name} value={getValue()} onOpen={() => openValue(row.original, name)} />
+        ),
+      })),
+    [columnNames, records, isAggregate, openValue],
+  )
 
   const table = useReactTable({
     data: records,
     columns,
-    state: {
-      sorting,
-      globalFilter,
-    },
+    state: { sorting, globalFilter: filter },
     onSortingChange: setSorting,
-    onGlobalFilterChange: setGlobalFilter,
+    onGlobalFilterChange: setFilter,
+    // Search what a cell holds, including tags and metadata, not only plain text columns.
+    getColumnCanGlobalFilter: () => true,
+    globalFilterFn: (row, columnId, needle: string) => {
+      const value = row.getValue(columnId)
+      const text = typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '')
+      return text.toLowerCase().includes(needle.toLowerCase())
+    },
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
-    initialState: {
-      pagination: { pageSize },
-    },
+    initialState: { pagination: { pageSize } },
   })
 
-  const rowCount = totalCount ?? records.length
+  const visibleRows = table.getSortedRowModel().rows
+  const rowIds = useMemo(() => new Map(records.map((row, index) => [row, String(index)])), [records])
+  const canOpenRows =
+    !isAggregate && records.some((row) => typeof row.id === 'string' || matchedNodesOf(row).length > 0)
 
   return (
-    <div className={cn('flex h-full bg-base', className)}>
-      {/* Main table area */}
-      <div className="flex flex-col flex-1 min-w-0">
-        <TableToolbar
-          rowCount={rowCount}
-          filteredCount={table.getFilteredRowModel().rows.length}
-          executionTime={executionTime}
-          filterValue={globalFilter}
-          onFilterChange={setGlobalFilter}
-          columns={orderedColumns}
-          rows={records}
-        />
-
-        <div className="min-h-0 flex-1 overflow-auto">
-          <DataTable
-            table={table}
-            onRowClick={handleRowClick}
-            getRowId={(row) => String(row.id || '')}
-            selectedRowId={selectedRowId}
-          />
-        </div>
-
-        <TablePagination table={table} />
-      </div>
-
-      {/* JSON Detail Sidebar (metadata, document tree for non-REASON) */}
-      <JsonDetailSidebar
-        isOpen={sidebar.isOpen}
-        onClose={closeSidebar}
-        title={sidebar.title}
-        path={sidebar.path}
-        data={sidebar.data}
-        isLoading={sidebar.isLoading}
+    <div className="flex h-full min-w-0 flex-col bg-base">
+      <TableToolbar
+        loadedCount={records.length}
+        matchedCount={totalCount}
+        executionTime={executionTime}
+        filterValue={filter}
+        onFilterChange={setFilter}
+        columns={columnNames}
+        rows={visibleRows.map((row) => row.original)}
       />
 
-      {/* Reason Detail Sidebar (matched nodes for REASON results) */}
+      <div className="min-h-0 flex-1 overflow-auto">
+        <DataTable
+          table={table}
+          onRowClick={canOpenRows ? openRow : undefined}
+          getRowId={(row) => rowIds.get(row) ?? ''}
+          selectedRowId={selectedRow && rowIds.get(selectedRow)}
+        />
+        {visibleRows.length === 0 && (
+          <p className="px-4 py-3 text-[13px] text-overlay-0" role="status">
+            No loaded rows contain “{filter}”.
+          </p>
+        )}
+      </div>
+
+      <TablePagination table={table} />
+
+      <JsonDetailSidebar
+        isOpen={detail?.kind === 'json'}
+        onClose={closeDetail}
+        title={detail?.title ?? ''}
+        path={detail?.kind === 'json' ? detail.path : undefined}
+        data={detail?.kind === 'json' ? detail.data : undefined}
+        isLoading={detail?.kind === 'json' && detail.isLoading}
+      />
       <ReasonDetailSidebar
-        isOpen={reasonSidebar.isOpen}
-        onClose={closeReasonSidebar}
-        documentTitle={reasonSidebar.documentTitle}
-        documentId={reasonSidebar.documentId}
-        confidence={reasonSidebar.confidence}
-        matchedNodes={reasonSidebar.matchedNodes}
+        isOpen={detail?.kind === 'reason'}
+        onClose={closeDetail}
+        documentTitle={detail?.title ?? ''}
+        confidence={detail?.kind === 'reason' && typeof detail.row.confidence === 'number' ? detail.row.confidence : undefined}
+        summary={detail?.kind === 'reason' && typeof detail.row.document_summary === 'string' ? detail.row.document_summary : undefined}
+        matchedNodes={detail?.kind === 'reason' ? detail.nodes : []}
       />
     </div>
   )

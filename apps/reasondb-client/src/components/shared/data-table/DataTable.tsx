@@ -33,6 +33,9 @@ export function DataTable<TData extends RowData>({
     columns.reduce((sum, column) => sum + (column.columnDef.meta?.width ?? FLEXIBLE_COLUMN_MIN_WIDTH), 0) +
     (getRowActions ? ACTIONS_WIDTH : 0)
 
+  // With only fixed widths, a spare column takes the rest. Otherwise the browser stretches them all.
+  const needsFiller = columns.every((column) => column.columnDef.meta?.width !== undefined)
+
   const handleRowKeyDown = (event: KeyboardEvent<HTMLTableRowElement>, row: TData) => {
     if (event.target !== event.currentTarget) return
     if (event.key === 'Enter' || event.key === ' ') {
@@ -56,6 +59,7 @@ export function DataTable<TData extends RowData>({
         {columns.map((column) => (
           <col key={column.id} style={{ width: column.columnDef.meta?.width }} />
         ))}
+        {needsFiller && <col />}
         {getRowActions && <col style={{ width: ACTIONS_WIDTH }} />}
       </colgroup>
       <thead>
@@ -64,6 +68,7 @@ export function DataTable<TData extends RowData>({
             {headerGroup.headers.map((header) => (
               <HeaderCell key={header.id} header={header} />
             ))}
+            {needsFiller && <td className="sticky top-0 z-10 border-b border-border bg-mantle p-0" />}
             {getRowActions && (
               <th scope="col" className="sticky right-0 top-0 z-20 border-b border-border bg-mantle">
                 <span className="sr-only">Actions</span>
@@ -102,6 +107,7 @@ export function DataTable<TData extends RowData>({
                   <div className="truncate">{flexRender(cell.column.columnDef.cell, cell.getContext())}</div>
                 </td>
               ))}
+              {needsFiller && <td className="border-b border-border/70 p-0" />}
               {actions && (
                 <td
                   className="sticky right-0 border-b border-border/70 bg-inherit px-2 py-0"

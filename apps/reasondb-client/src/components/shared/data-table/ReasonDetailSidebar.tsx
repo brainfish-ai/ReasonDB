@@ -5,13 +5,15 @@ import { Drawer } from '@/components/ui/Drawer'
 import { IconButton } from '@/components/ui/IconButton'
 import { Markdown } from '@/components/shared/Markdown'
 import type { MatchedNodeResponse, ReasoningStepResponse } from '@/lib/api'
+import { withoutTitleHeading } from '@/lib/format'
 
 interface ReasonDetailSidebarProps {
   isOpen: boolean
   onClose: () => void
   documentTitle: string
-  documentId: string
   confidence?: number
+  /** What the LLM wrote about the whole document at ingestion. */
+  summary?: string
   matchedNodes: MatchedNodeResponse[]
 }
 
@@ -69,7 +71,7 @@ function MatchedNode({
             {node.path.length > 1 && (
               <p className="break-words text-xs leading-4 text-overlay-0">{node.path.join(' / ')}</p>
             )}
-            <NodeText content={node.content} showSource={showSource} />
+            <NodeText content={withoutTitleHeading(node.content, node.title)} showSource={showSource} />
           </div>
 
           <section>
@@ -85,7 +87,7 @@ function MatchedNode({
                   <li key={section.node_id || index}>
                     <Disclosure label={section.title}>
                       <div className="pb-3 pl-9 pr-4">
-                        <NodeText content={section.content} showSource={showSource} />
+                        <NodeText content={withoutTitleHeading(section.content, section.title)} showSource={showSource} />
                       </div>
                     </Disclosure>
                   </li>
@@ -103,8 +105,8 @@ export function ReasonDetailSidebar({
   isOpen,
   onClose,
   documentTitle,
-  documentId,
   confidence,
+  summary,
   matchedNodes,
 }: ReasonDetailSidebarProps) {
   const [showSource, setShowSource] = useState(false)
@@ -133,7 +135,13 @@ export function ReasonDetailSidebar({
         </IconButton>
       }
     >
-      <ul key={documentId} className="divide-y divide-border">
+      {summary && (
+        <section className="border-b border-border px-4 pb-4 pt-3">
+          <h3 className="mb-1 text-xs font-medium text-overlay-0">Document summary</h3>
+          <p className="break-words text-[13px] leading-5 text-subtext-0">{summary}</p>
+        </section>
+      )}
+      <ul key={matchedNodes[0]?.node_id} className="divide-y divide-border">
         {matchedNodes.map((node, index) => (
           <MatchedNode
             key={node.node_id || index}

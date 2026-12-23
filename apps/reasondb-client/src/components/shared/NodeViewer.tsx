@@ -5,6 +5,7 @@ import { EmptyState } from '@/components/ui/EmptyState'
 import { IconButton } from '@/components/ui/IconButton'
 import { Input } from '@/components/ui/Input'
 import type { TreeNode } from '@/lib/api'
+import { withoutTitleHeading } from '@/lib/format'
 import { SyntaxViewer } from './SyntaxViewer'
 import { collectLeaves, collectNodes, findNodeLine, getReferences, splitMatches } from './node-tree'
 
@@ -49,7 +50,7 @@ function Section({
       </div>
       {node.content ? (
         <p className="whitespace-pre-wrap break-words text-[13px] leading-5 text-subtext-0">
-          <Highlighted text={node.content} query={query} />
+          <Highlighted text={withoutTitleHeading(node.content, node.title)} query={query} />
         </p>
       ) : (
         <p className="text-[13px] leading-5 text-overlay-0">No content</p>

@@ -1,46 +1,47 @@
 import type { ReactNode } from 'react'
 import { Disclosure } from '@/components/ui/Disclosure'
-import { formatDuration } from '@/lib/format'
+import { formatDuration, plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import type { BeamDocumentTrace, LeafVerificationTrace, QueryTrace } from '@/lib/api'
+import type { BeamDocumentTrace, FinalResultTrace, LeafVerificationTrace, QueryTrace } from '@/lib/api'
 
 const percent = (value: number) => `${Math.round(value * 100)}%`
-const plural = (count: number, noun: string) => `${count.toLocaleString()} ${count === 1 ? noun : `${noun}s`}`
 
 function Value({ children }: { children: ReactNode }) {
   return <span className="shrink-0 tabular-nums text-overlay-0">{children}</span>
 }
 
-function Phase({
-  label,
-  value,
-  share,
-  barClass,
-  children,
-}: {
-  label: string
+interface PhaseProps {
+  label: ReactNode
   value: string
   /** Fraction of the starting candidates that reached this phase. */
   share?: number
   barClass?: string
+  time?: number
+  defaultOpen?: boolean
   children?: ReactNode
-}) {
+}
+
+function Phase({ label, value, share, barClass, time, defaultOpen, children }: PhaseProps) {
   return (
     <li>
       <Disclosure
         className="min-h-9"
+        defaultOpen={defaultOpen}
         label={<span className="font-medium">{label}</span>}
         trailing={
           <>
             {share !== undefined && (
-              <span className="h-1 w-24 shrink-0 overflow-hidden rounded-sm bg-surface-1" aria-hidden="true">
+              <span className="h-1 w-24 shrink-0 overflow-hidden rounded-sm bg-surface-1 max-sm:hidden" aria-hidden="true">
                 <span
                   className={cn('block h-full', barClass)}
                   style={{ width: `${Math.min(100, Math.max(share * 100, share > 0 ? 3 : 0))}%` }}
                 />
               </span>
             )}
-            <span className="w-44 shrink-0 text-right text-xs tabular-nums text-subtext-0">{value}</span>
+            <span className="shrink-0 text-right text-xs tabular-nums text-subtext-0 sm:w-44">{value}</span>
+            <span className="w-12 shrink-0 text-right text-xs tabular-nums text-overlay-0 max-sm:hidden">
+              {time ? formatDuration(time) : ''}
+            </span>
           </>
         }
       >
@@ -75,7 +76,7 @@ function Leaf({ leaf }: { leaf: LeafVerificationTrace }) {
         }
         trailing={
           <>
-            <Value>{leaf.is_relevant ? 'relevant' : 'not relevant'}</Value>
+            {!leaf.is_relevant && <Value>not relevant</Value>}
             <span className="w-9 shrink-0 text-right tabular-nums text-subtext-0">{percent(leaf.confidence)}</span>
           </>
         }
@@ -100,21 +101,25 @@ function Leaf({ leaf }: { leaf: LeafVerificationTrace }) {
   )
 }
 
-function BeamDocument({ doc }: { doc: BeamDocumentTrace }) {
+function BeamDocument({ doc, defaultOpen }: { doc: BeamDocumentTrace; defaultOpen: boolean }) {
   const matches = doc.relevant_leaves.filter((leaf) => leaf.is_relevant).length
   return (
     <li>
       <Disclosure
         className="min-h-7 py-1 pl-9 text-xs"
+        defaultOpen={defaultOpen}
         label={<span className="block truncate">{doc.document_title}</span>}
         trailing={
           <Value>
-            {matches} matched, {doc.nodes_visited} visited, {doc.nodes_pruned} pruned, {plural(doc.llm_calls, 'LLM call')}
+            {matches} matched
+            <span className="max-sm:hidden">
+              , {doc.nodes_visited} visited, {doc.nodes_pruned} pruned, {plural(doc.llm_calls, 'LLM call')}
+            </span>
           </Value>
         }
       >
         {doc.relevant_leaves.length > 0 && (
-          <ul>
+          <ul className="relative before:absolute before:inset-y-1 before:left-[2.625rem] before:w-px before:bg-border">
             {doc.relevant_leaves.map((leaf, index) => (
               <Leaf key={leaf.node_id || index} leaf={leaf} />
             ))}
@@ -125,23 +130,67 @@ function BeamDocument({ doc }: { doc: BeamDocumentTrace }) {
   )
 }
 
+function Result({ result }: { result: FinalResultTrace }) {
+  const parents = result.path[result.path.length - 1] === result.node_title ? result.path.slice(0, -1) : result.path
+  const trail = [result.document_title, ...parents].filter((part, index, all) => part !== all[index - 1])
+  return (
+    <li className="flex gap-3 py-1 pl-9 pr-4 leading-5">
+      <span className="min-w-0 flex-1 break-words">
+        <span className="text-overlay-0">{trail.map((part) => `${part} / `)}</span>
+        <span className="text-text">{result.node_title}</span>
+      </span>
+      <span className="shrink-0 tabular-nums text-text">{percent(result.confidence)}</span>
+    </li>
+  )
+}
+
+function Summary({ trace }: { trace: QueryTrace }) {
+  const { llm_usage: usage, llm_ranking: ranking, beam_reasoning: beam } = trace
+  // Without the provider's own count, ranking is one call and the rest is counted per document.
+  const calls = usage?.calls ?? beam.total_llm_calls + (ranking.skipped_llm ? 0 : 1)
+  const cost = usage?.estimated_cost_usd
+  return (
+    <div className="border-b border-border px-4 py-2.5">
+      <p className="line-clamp-2 break-words text-[13px] font-medium leading-5 text-text">{trace.query}</p>
+      <p className="mt-0.5 flex flex-wrap gap-x-4 text-xs leading-5 tabular-nums text-overlay-0">
+        <span>{formatDuration(trace.duration_ms)}</span>
+        <span>{plural(calls, 'LLM call')}</span>
+        {usage && usage.input_tokens + usage.output_tokens > 0 && (
+          <span>
+            {usage.input_tokens.toLocaleString()} tokens in, {usage.output_tokens.toLocaleString()} out
+          </span>
+        )}
+        {cost !== undefined && cost !== null && <span>${cost.toFixed(cost < 0.01 ? 4 : 2)}</span>}
+      </p>
+    </div>
+  )
+}
+
 /** Where candidates were dropped on the way to the final results, one row per phase. */
 export function TraceViewer({ trace }: { trace: QueryTrace }) {
-  const { bm25_selection: selection, structural_filter: structure, llm_ranking: ranking, beam_reasoning: beam } = trace
+  const {
+    bm25_selection: selection,
+    structural_filter: structure,
+    llm_ranking: ranking,
+    beam_reasoning: beam,
+    rerank_cascade: cascade,
+    sufficiency,
+    expansion,
+    stage_timings: timings,
+    final_results: results,
+  } = trace
   const subQueries = trace.decomposition?.sub_queries ?? []
-  const llmCalls = beam.total_llm_calls + (ranking.skipped_llm ? 0 : 1)
   const share = (count: number) => (selection.total_candidates > 0 ? count / selection.total_candidates : 0)
 
   return (
     <div className="h-full overflow-auto bg-base">
-      <p className="flex h-9 items-center gap-3 border-b border-border px-4 text-xs tabular-nums text-overlay-0">
-        <span className="text-subtext-0">{formatDuration(trace.duration_ms)}</span>
-        <span>{plural(llmCalls, 'LLM call')}</span>
-        <span>{plural(trace.final_results.length, 'result')}</span>
-      </p>
-
+      <Summary trace={trace} />
       <ol className="divide-y divide-border">
-        <Phase label="Split question" value={subQueries.length === 0 ? 'Skipped' : plural(subQueries.length, 'part')}>
+        <Phase
+          label="Prepare question"
+          value={expansion?.expanded ? 'Reworded' : plural(Math.max(1, subQueries.length), 'search', 'searches')}
+          time={timings?.expansion_ms}
+        >
           {subQueries.length > 0 &&
             subQueries.map((query, index) => (
               <Detail key={index} label={query.text} value={plural(query.bm25_hits, 'hit')} note={query.rationale} />
@@ -152,13 +201,14 @@ export function TraceViewer({ trace }: { trace: QueryTrace }) {
           value={plural(selection.total_candidates, 'candidate')}
           share={share(selection.total_candidates)}
           barClass="bg-ingest"
+          time={timings?.bm25_ms}
         >
           {selection.hits.length > 0 &&
             selection.hits.map((hit, index) => (
               <Detail
                 key={index}
                 label={hit.document_title}
-                value={`${plural(hit.matched_node_count, 'node')}, score ${hit.score.toFixed(3)}`}
+                value={`${plural(hit.matched_node_count, 'section')}, score ${hit.score.toFixed(2)}`}
               />
             ))}
         </Phase>
@@ -167,24 +217,33 @@ export function TraceViewer({ trace }: { trace: QueryTrace }) {
           value={`${structure.filtered_count.toLocaleString()} kept`}
           share={share(structure.filtered_count)}
           barClass="bg-ingest"
+          time={timings?.structural_ms}
         >
           {structure.scores.length > 0 &&
             structure.scores.map((score, index) => (
               <Detail
                 key={index}
                 label={score.document_title}
-                value={`score ${score.combined_score.toFixed(3)}`}
+                value={`score ${score.combined_score.toFixed(2)}`}
                 note={score.matched_sections.length > 0 && score.matched_sections.join(', ')}
               />
             ))}
         </Phase>
+        {cascade?.enabled && (
+          <Phase
+            label="Decision model"
+            value={`${cascade.escalated_to_llm} of ${cascade.candidates} sent to LLM`}
+            barClass="bg-decision"
+            share={share(cascade.candidates)}
+            time={timings?.rerank_ms}
+          />
+        )}
         <Phase
           label="LLM ranking"
-          value={
-            ranking.skipped_llm ? 'Skipped' : `${ranking.selected_count} of ${ranking.input_count} selected`
-          }
+          value={ranking.skipped_llm ? 'Skipped' : `${ranking.selected_count} of ${ranking.input_count} selected`}
           share={ranking.skipped_llm ? undefined : share(ranking.selected_count)}
           barClass="bg-decision"
+          time={timings?.ranking_ms}
         >
           {!ranking.skipped_llm &&
             ranking.rankings.length > 0 &&
@@ -199,14 +258,31 @@ export function TraceViewer({ trace }: { trace: QueryTrace }) {
         </Phase>
         <Phase
           label="Beam reasoning"
-          value={`${plural(beam.documents_processed, 'document')}, ${plural(beam.total_llm_calls, 'LLM call')}`}
+          value={plural(beam.documents_processed, 'document read', 'documents read')}
           share={share(beam.documents_processed)}
           barClass="bg-query"
+          time={timings?.llm_traversal_ms}
         >
           {beam.documents.length > 0 &&
             beam.documents.map((document, index) => (
-              <BeamDocument key={document.document_id || index} doc={document} />
+              <BeamDocument key={document.document_id || index} doc={document} defaultOpen={index === 0} />
             ))}
+        </Phase>
+        {sufficiency?.checked && (
+          <Phase
+            label={sufficiency.abstained ? <span className="text-decision">Evidence check</span> : 'Evidence check'}
+            value={`${sufficiency.sufficient ? 'Enough' : 'Not enough'}, best ${percent(sufficiency.best_confidence)}`}
+          >
+            {sufficiency.retried && <Detail label="Searched again with a reworded question before deciding." />}
+          </Phase>
+        )}
+        <Phase
+          label="Results"
+          value={sufficiency?.abstained ? 'Withheld' : plural(results.length, 'section')}
+          defaultOpen
+        >
+          {results.length > 0 &&
+            results.map((result, index) => <Result key={`${result.node_id}-${index}`} result={result} />)}
         </Phase>
       </ol>
     </div>
