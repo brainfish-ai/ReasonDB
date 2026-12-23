@@ -992,3 +992,32 @@ fn test_execute_group_by() {
         assert!(agg.group_key.is_some());
     }
 }
+
+#[tokio::test]
+async fn test_explain_reason_builds_plan_without_calling_llm() {
+    use crate::llm::MockReasoner;
+    use std::sync::Arc;
+
+    let (store, _dir) = create_test_store();
+    setup_test_data(&store);
+    let store = Arc::new(store);
+    let reasoner = Arc::new(MockReasoner::new());
+
+    let query = Query::parse("EXPLAIN SELECT * FROM legal REASON 'Who signed the NDA?'").unwrap();
+    let direct = store
+        .execute_rql_async(&query, None, reasoner.clone())
+        .await
+        .unwrap();
+    let streamed = store
+        .execute_rql_async_with_progress(&query, None, reasoner.clone(), None)
+        .await
+        .unwrap();
+
+    for result in [direct, streamed] {
+        let plan = result.explain.expect("EXPLAIN should return a plan");
+        assert!(plan.steps.iter().any(|s| s.step_type == "LLMReason"));
+        assert!(result.documents.is_empty());
+        assert!(result.trace_id.is_none());
+    }
+    assert!(reasoner.get_call_log().is_empty());
+}

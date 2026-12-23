@@ -480,7 +480,8 @@ async fn execute_select_query<R: ReasoningEngine + Send + Sync + 'static>(
     use reasondb_core::cache::{CachedMatch, CachedQueryResult};
     use std::time::Instant;
 
-    if let Some(ref reason_clause) = query.reason {
+    // EXPLAIN only builds a plan, so it must not reach the LLM.
+    if let Some(reason_clause) = query.reason.as_ref().filter(|_| !query.explain) {
         // Reject immediately if the retrieval LLM is known to be unhealthy.
         if !state.reasoner.is_retrieval_healthy() {
             return Err(ApiError::ServiceUnavailable(
@@ -689,7 +690,8 @@ pub async fn execute_query_stream<R: ReasoningEngine + Clone + Send + Sync + 'st
         _ => unreachable!(),
     };
 
-    if let Some(reason_clause) = query.reason.clone() {
+    // EXPLAIN only builds a plan, so it must not reach the LLM.
+    if let Some(reason_clause) = query.reason.clone().filter(|_| !query.explain) {
         // Reject immediately if the retrieval LLM is known to be unhealthy.
         if !state.reasoner.is_retrieval_healthy() {
             let err_event = Event::default()
